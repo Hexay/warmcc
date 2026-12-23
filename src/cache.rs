@@ -16,16 +16,24 @@ pub struct Entry {
     pub dir: Option<PathBuf>,
     /// How much of the source the PCH in `dir` replaces.
     pub preamble_len: usize,
-    pub headers: Vec<(String, String)>,
+    pub headers: Vec<Header>,
+}
+
+/// A file the preamble depends on. `stamp` is `None` for one that must stay absent.
+pub struct Header {
+    pub path: String,
+    pub stamp: Option<String>,
+    pub system: bool,
 }
 
 impl Entry {
     pub fn is_fresh(&self) -> bool {
-        self.headers.iter().all(|(path, stamp)| deps::stamp(Path::new(path)).as_ref() == Some(stamp))
+        self.headers.iter().all(|h| deps::stamp(Path::new(&h.path)) == h.stamp)
     }
 
-    pub fn header_paths(&self) -> Vec<String> {
-        self.headers.iter().map(|(p, _)| p.clone()).collect()
+    pub fn header_paths(&self, with_system: bool) -> Vec<String> {
+        let listed = self.headers.iter().filter(|h| h.stamp.is_some() && (with_system || !h.system));
+        listed.map(|h| h.path.clone()).collect()
     }
 }
 
@@ -48,8 +56,12 @@ impl Cache {
         let mut lines = text.lines();
         let (len, dir) = lines.next()?.split_once('\t')?;
         let (preamble_len, dir) = (len.parse().ok()?, Some(dir).filter(|d| !d.is_empty()).map(PathBuf::from));
-        let headers =
-            lines.map(|l| l.split_once('\t').map(|(s, p)| (p.to_owned(), s.to_owned()))).collect::<Option<_>>()?;
+        let header = |line: &str| {
+            let mut fields = line.splitn(3, '\t');
+            let (system, stamp, path) = (fields.next()? == "system", fields.next()?, fields.next()?.to_owned());
+            Some(Header { path, stamp: Some(stamp.to_owned()).filter(|s| !s.is_empty()), system })
+        };
+        let headers = lines.map(header).collect::<Option<_>>()?;
         Some(Entry { dir, preamble_len, headers })
     }
 
@@ -57,8 +69,9 @@ impl Cache {
         let old = self.load(key).and_then(|e| e.dir);
         let dir = entry.dir.as_deref().unwrap_or(Path::new(""));
         let mut text = format!("{}\t{}\n", entry.preamble_len, dir.display());
-        for (path, stamp) in &entry.headers {
-            text += &format!("{stamp}\t{path}\n");
+        for h in &entry.headers {
+            let kind = if h.system { "system" } else { "user" };
+            text += &format!("{kind}\t{}\t{}\n", h.stamp.as_deref().unwrap_or(""), h.path);
         }
         self.write("entries", key, &text)?;
         if let Some(old) = old.filter(|o| entry.dir.as_ref() != Some(o)) {

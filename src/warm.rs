@@ -1,13 +1,14 @@
 //! Building a warm preamble and compiling against it.
 
 use crate::args::Compile;
-use crate::cache::{Cache, Entry};
-use crate::deps;
+use crate::cache::{Cache, Entry, Header};
+use crate::{deps, search};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::SystemTime;
 
 /// One compile whose preamble is known.
@@ -127,45 +128,57 @@ impl Job {
         }
         fs::write(dir.join("warnings"), &built.stderr)?;
         let paths = deps::read(&depfile).ok_or_else(|| io::Error::other("no dependency list"))?;
+        let usable = self.behaves_the_same(dir, len)?;
+        let user = deps::read(&dir.join("user.d")).ok_or_else(|| io::Error::other("no dependency list"))?;
+        let user: HashSet<_> = user.into_iter().collect();
         let mut headers = Vec::new();
         for path in paths.into_iter().filter(|p| !Path::new(p).starts_with(dir)) {
             let changed = fs::metadata(&path)?.modified()?;
             let stamp = deps::stamp(Path::new(&path)).filter(|_| changed < started);
-            let stamp = stamp.ok_or_else(|| io::Error::other("header changed during build"))?;
-            headers.push((path, stamp));
+            let stamp = Some(stamp.ok_or_else(|| io::Error::other("header changed during build"))?);
+            headers.push(Header { system: !user.contains(&path), path, stamp });
         }
-        let usable = self.behaves_the_same(dir, len)?;
+        let directories = search::directories(self.clang_elsewhere())?;
+        let shadows = search::shadows(headers.iter().map(|h| h.path.as_str()), &directories);
+        headers.extend(shadows.into_iter().map(|path| Header { path, stamp: None, system: false }));
         Ok(Entry { dir: usable.then(|| dir.to_owned()), preamble_len: len, headers })
     }
 
     /// Compiles the preamble as a file of its own, with and without the PCH, and compares the unoptimised IR.
     /// This catches clang running initialisers from a PCH in the wrong order: see docs/clang-init-order.md.
+    /// Headers that expand `__DATE__` or `__TIME__` are refused too. Leaves the non-system headers in `user.d`.
     fn behaves_the_same(&self, dir: &Path, len: usize) -> io::Result<bool> {
         let probe = dir.join("probe.cc");
         fs::write(&probe, &self.source[..len])?;
-        let ir = |warm: bool| -> io::Result<Vec<u8>> {
-            let mut c = self.clang_elsewhere();
-            if warm {
-                c.args(warm_flags(dir, len));
-            }
-            c.args(["-w", "-g0", "-Xclang", "-disable-llvm-passes", "-S", "-emit-llvm", "-o", "-"]);
+        let run = |c: &mut Command| -> io::Result<Output> {
+            c.args(["-g0", "-Xclang", "-disable-llvm-passes", "-S", "-emit-llvm", "-o", "-"]);
             let out = c.arg(&probe).output()?;
-            out.status.success().then_some(out.stdout).ok_or_else(|| io::Error::other("probe failed"))
+            if out.status.success() { Ok(out) } else { Err(io::Error::other("probe failed")) }
         };
-        let warm = ir(true)?;
-        if instantiates_early() {
-            let contains = |needle: &[u8]| warm.windows(needle.len()).any(|w| w == needle);
-            return Ok(!contains(b"@llvm.global_ctors") && !contains(b"@__tls_init"));
-        }
-        Ok(warm == ir(false)?)
+        let contains = |text: &[u8], needle: &[u8]| text.windows(needle.len()).any(|w| w == needle);
+        // -w would silence -Wdate-time whatever the order.
+        let mut cold = self.clang_with(self.compile.shared.iter().filter(|a| *a != "-w"));
+        cold.args(["-Wno-everything", "-Wno-error", "-Wsystem-headers", "-Wdate-time", "-MMD", "-MF"]);
+        let cold = run(cold.arg(dir.join("user.d")))?;
+        let warm = run(self.clang_elsewhere().args(warm_flags(dir, len)).arg("-w"))?.stdout;
+        let same = if instantiates_early() {
+            !contains(&warm, b"@llvm.global_ctors") && !contains(&warm, b"@__tls_init")
+        } else {
+            warm == cold.stdout
+        };
+        Ok(same && !contains(&cold.stderr, b"-Wdate-time"))
     }
 
     /// The compiler with this job's flags, for a file that lives in the cache but includes as if beside the source.
     fn clang_elsewhere(&self) -> Command {
+        self.clang_with(self.compile.shared.iter())
+    }
+
+    fn clang_with<'a>(&self, flags: impl Iterator<Item = &'a String>) -> Command {
         let source_dir = self.compile.source.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let mut c = Command::new(&self.compile.compiler);
         // Before any -iquote in the flags, as the includer's own directory is.
-        c.arg("-iquote").arg(source_dir).args(&self.compile.shared).stdin(Stdio::null());
+        c.arg("-iquote").arg(source_dir).args(flags).stdin(Stdio::null());
         c
     }
 
@@ -182,7 +195,7 @@ impl Job {
             return Ok(false);
         }
         if let Some(d) = &self.compile.depfile {
-            deps::rewrite(d, &cache.root, &entry.header_paths(), self.compile.phony_deps)?;
+            deps::rewrite(d, &cache.root, &entry.header_paths(self.compile.system_deps), self.compile.phony_deps)?;
         }
         let mut err = io::stderr().lock();
         err.write_all(&fs::read(dir.join("warnings")).unwrap_or_default())?;

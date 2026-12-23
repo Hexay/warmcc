@@ -8,6 +8,8 @@ pub struct Compile {
     pub source: PathBuf,
     pub depfile: Option<PathBuf>,
     pub phony_deps: bool,
+    /// `-MD` rather than `-MMD`.
+    pub system_deps: bool,
     /// Every argument that can affect parsing: no input, output, `-c` or dependency flags.
     pub shared: Vec<String>,
     /// The original arguments, untouched.
@@ -88,6 +90,7 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
         source: PathBuf::new(),
         depfile: None,
         phony_deps: false,
+        system_deps: false,
         shared: Vec::new(),
         original: original.to_vec(),
     };
@@ -105,7 +108,10 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
             }
             "-MF" => out.depfile = Some(value()?.into()),
             "-MT" | "-MQ" => drop(value()?),
-            "-MD" | "-MMD" => wants_deps = true,
+            "-MD" | "-MMD" => {
+                wants_deps = true;
+                out.system_deps |= arg == "-MD";
+            }
             "-MP" => out.phony_deps = true,
             "--" => {}
             _ if arg.starts_with("-M") || REFUSED_PREFIXES.iter().any(|p| arg.starts_with(p)) => {

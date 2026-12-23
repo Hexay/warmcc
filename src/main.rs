@@ -4,6 +4,7 @@ mod args;
 mod cache;
 mod deps;
 mod preamble;
+mod search;
 mod warm;
 
 use cache::Cache;

@@ -7,7 +7,7 @@
    text, the flags, the compiler and every header must be unchanged.
 
 **The check.** The block is compiled as a file of its own, with and without the precompiled header, and the
-unoptimised LLVM IR must be identical. If it is not, warmcc looks for the longest run of includes that passes.
+unoptimised LLVM IR must be identical. Headers that embed the date or time are refused. If the check fails, warmcc looks for the longest run of includes that passes.
 
 **What is left alone.** Anything that is not one C++ file compiled with `-c` and `-o`: linking, C, modules,
 `-include`, coverage, existing precompiled headers. These commands run unmodified.
@@ -25,9 +25,9 @@ unoptimised LLVM IR must be identical. If it is not, warmcc looks for the longes
 ## Known gaps
 
 - With `-g`, unused declarations from headers are missing from the debug info, as with any Clang PCH.
-- A new header that shadows an existing one earlier in the search path is not noticed.
-- A header that uses `__DATE__` or `__TIME__` can go out of date.
-- `-MMD` dependency files also list system headers.
+- A new file that turns a failed `__has_include` into a successful one is not noticed.
+- A new header that shadows an existing one is noticed in the include search path and beside the source file, but not
+  beside another header.
 
 ## Prior art
 

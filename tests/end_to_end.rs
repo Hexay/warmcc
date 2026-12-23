@@ -10,13 +10,14 @@ struct Project {
     dir: PathBuf,
     flags: Vec<&'static str>,
     max_gb: &'static str,
+    deps_flag: &'static str,
 }
 
 impl Project {
     fn new(name: &str, flags: &[&'static str], header: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("warmcc-e2e-{}-{name}", std::process::id()));
         fs::create_dir_all(dir.join("sub dir")).unwrap();
-        let p = Self { dir, flags: flags.to_vec(), max_gb: "10" };
+        let p = Self { dir, flags: flags.to_vec(), max_gb: "10", deps_flag: "-MD" };
         p.write("sub dir/h.h", header);
         p
     }
@@ -35,7 +36,7 @@ impl Project {
         let mut argv: Vec<&str> = launcher.into_iter().chain(["clang++"]).collect();
         argv.extend(&self.flags);
         let depfile = format!("{object}.d");
-        argv.extend(["-MD", "-MT", object, "-MF", &depfile, "-o", object, "-c", "sub dir/a.cc"]);
+        argv.extend([self.deps_flag, "-MT", object, "-MF", &depfile, "-o", object, "-c", "sub dir/a.cc"]);
         Command::new(argv[0])
             .args(&argv[1..])
             .current_dir(&self.dir)
@@ -159,18 +160,44 @@ fn header_warnings_are_repeated() {
 
 #[test]
 fn depfile_lists_the_same_files() {
-    let p = Project::new("deps", &["-O0"], HEADER);
+    for (name, flag) in [("deps-all", "-MD"), ("deps-user", "-MMD")] {
+        let mut p = Project::new(name, &["-O0"], HEADER);
+        p.deps_flag = flag;
+        p.warm_up();
+        p.body("int g;");
+        assert_eq!(p.warmcc().0, "warm");
+        p.command(None, "p.o");
+        let files = |d: &str| {
+            let text = fs::read_to_string(p.dir.join(d)).unwrap().replace("\\\n", "").replace("\\ ", "?");
+            let mut v: Vec<_> = text.split_once(": ").unwrap().1.split_whitespace().map(str::to_owned).collect();
+            v.sort();
+            v
+        };
+        assert!(files("w.o.d") == files("p.o.d"), "{flag}: see {:?}", p.dir);
+    }
+}
+
+#[test]
+fn a_new_header_that_shadows_an_old_one_is_noticed() {
+    let p = Project::new("shadow", &["-O0", "-Ifirst", "-Isecond"], "#pragma once\n#include <lib/x.h>\n");
+    fs::create_dir_all(p.dir.join("first")).unwrap();
+    fs::create_dir_all(p.dir.join("second/lib")).unwrap();
+    p.write("second/lib/x.h", "inline int x() { return 2; }\n");
     p.warm_up();
-    p.body("int g;");
+    p.body("int g() { return x(); }");
     assert_eq!(p.warmcc().0, "warm");
-    p.command(None, "p.o");
-    let files = |d: &str| {
-        let text = fs::read_to_string(p.dir.join(d)).unwrap().replace("\\\n", "").replace("\\ ", "?");
-        let mut v: Vec<_> = text.split_once(": ").unwrap().1.split_whitespace().map(str::to_owned).collect();
-        v.sort();
-        v
-    };
-    assert!(files("w.o.d") == files("p.o.d"), "see {:?}", p.dir);
+    fs::create_dir_all(p.dir.join("first/lib")).unwrap();
+    p.write("first/lib/x.h", "inline int x() { return 1; }\n");
+    assert_eq!(p.warmcc().1, "cold");
+    p.assert_same_object();
+}
+
+#[test]
+fn headers_that_embed_the_time_are_refused() {
+    for (name, flags) in [("time", &["-O0"][..]), ("time-quiet", &["-O0", "-w", "-Werror"])] {
+        let p = Project::new(name, flags, "#pragma once\ninline const char* built() { return __TIME__; }\n");
+        p.warm_up_expecting("refused");
+    }
 }
 
 /// Clang 21 gets the order of these wrong when they come from a PCH.
