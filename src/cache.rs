@@ -1,0 +1,136 @@
+//! On-disk cache: `entries/<key>` describes a preamble, `pch/<key>.<pid>/` holds its files, `last/<file key>`
+//! remembers the source text most recently compiled.
+
+use crate::deps;
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub struct Cache {
+    pub root: PathBuf,
+}
+
+/// A preamble that was built, or one that must not be used (`dir` is `None`) until its headers change.
+pub struct Entry {
+    pub dir: Option<PathBuf>,
+    /// How much of the source the PCH in `dir` replaces.
+    pub preamble_len: usize,
+    pub headers: Vec<(String, String)>,
+}
+
+impl Entry {
+    pub fn is_fresh(&self) -> bool {
+        self.headers.iter().all(|(path, stamp)| deps::stamp(Path::new(path)).as_ref() == Some(stamp))
+    }
+
+    pub fn header_paths(&self) -> Vec<String> {
+        self.headers.iter().map(|(p, _)| p.clone()).collect()
+    }
+}
+
+impl Cache {
+    pub fn open() -> io::Result<Self> {
+        let from =
+            |var: &str, sub: &str| std::env::var_os(var).filter(|v| !v.is_empty()).map(|v| Path::new(&v).join(sub));
+        let root = from("WARMCC_DIR", "")
+            .or_else(|| from("XDG_CACHE_HOME", "warmcc"))
+            .or_else(|| from("HOME", ".cache/warmcc"))
+            .ok_or_else(|| io::Error::other("no cache directory"))?;
+        for sub in ["entries", "pch", "last", "slots", "compilers"] {
+            fs::create_dir_all(root.join(sub))?;
+        }
+        Ok(Self { root: root.canonicalize()? })
+    }
+
+    pub fn load(&self, key: &str) -> Option<Entry> {
+        let text = fs::read_to_string(self.root.join("entries").join(key)).ok()?;
+        let mut lines = text.lines();
+        let (len, dir) = lines.next()?.split_once('\t')?;
+        let (preamble_len, dir) = (len.parse().ok()?, Some(dir).filter(|d| !d.is_empty()).map(PathBuf::from));
+        let headers =
+            lines.map(|l| l.split_once('\t').map(|(s, p)| (p.to_owned(), s.to_owned()))).collect::<Option<_>>()?;
+        Some(Entry { dir, preamble_len, headers })
+    }
+
+    pub fn store(&self, key: &str, entry: &Entry) -> io::Result<()> {
+        let old = self.load(key).and_then(|e| e.dir);
+        let dir = entry.dir.as_deref().unwrap_or(Path::new(""));
+        let mut text = format!("{}\t{}\n", entry.preamble_len, dir.display());
+        for (path, stamp) in &entry.headers {
+            text += &format!("{stamp}\t{path}\n");
+        }
+        self.write("entries", key, &text)?;
+        if let Some(old) = old.filter(|o| entry.dir.as_ref() != Some(o)) {
+            let _ = fs::remove_dir_all(old);
+        }
+        self.evict(key)
+    }
+
+    /// Marks an entry as recently used, for eviction.
+    pub fn touch(&self, key: &str) {
+        if let Ok(f) = File::options().append(true).open(self.root.join("entries").join(key)) {
+            let _ = f.set_modified(SystemTime::now());
+        }
+    }
+
+    pub fn new_pch_dir(&self, key: &str) -> io::Result<PathBuf> {
+        let dir = self.root.join("pch").join(format!("{key}.{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    /// Records the text now being compiled; true if this file was last compiled with different text.
+    pub fn source_was_edited(&self, file_key: &str, source_hash: &str) -> bool {
+        let last = fs::read_to_string(self.root.join("last").join(file_key)).ok();
+        if last.as_deref() != Some(source_hash) {
+            let _ = self.write("last", file_key, source_hash);
+        }
+        last.is_some_and(|l| l != source_hash)
+    }
+
+    pub fn is_clang(&self, compiler_key: &str, ask: impl FnOnce() -> Option<bool>) -> bool {
+        let known = fs::read_to_string(self.root.join("compilers").join(compiler_key)).ok();
+        known.map(|k| k == "clang").unwrap_or_else(|| {
+            let Some(answer) = ask() else { return false };
+            let _ = self.write("compilers", compiler_key, if answer { "clang" } else { "other" });
+            answer
+        })
+    }
+
+    /// Limits background builds across all processes. Released when the file is dropped.
+    pub fn build_slot(&self) -> Option<File> {
+        (0..2).find_map(|i| {
+            let f = File::create(self.root.join("slots").join(i.to_string())).ok()?;
+            f.try_lock().ok().map(|_| f)
+        })
+    }
+
+    fn write(&self, sub: &str, name: &str, text: &str) -> io::Result<()> {
+        let tmp = self.root.join(sub).join(format!(".{name}.{}", std::process::id()));
+        fs::write(&tmp, text)?;
+        fs::rename(tmp, self.root.join(sub).join(name))
+    }
+
+    /// Drops the least recently used preambles until the cache fits `WARMCC_MAX_GB` (default 10).
+    fn evict(&self, keep: &str) -> io::Result<()> {
+        let max_gb = std::env::var("WARMCC_MAX_GB").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(10.0);
+        let mut left = (max_gb * 1e9) as u64;
+        let mut entries: Vec<_> = fs::read_dir(self.root.join("entries"))?
+            .flatten()
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.file_name().into_string().ok()?)))
+            .filter(|(_, name)| !name.starts_with('.'))
+            .collect();
+        entries.sort_by_key(|e| std::cmp::Reverse((e.1 == keep, e.0)));
+        for (_, name) in entries {
+            let Some(dir) = self.load(&name).and_then(|e| e.dir) else { continue };
+            let size = fs::metadata(dir.join("p.pch")).map_or(0, |m| m.len());
+            if name != keep && size > left {
+                fs::remove_file(self.root.join("entries").join(&name))?;
+                fs::remove_dir_all(dir)?;
+            }
+            left = left.saturating_sub(size);
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,20 @@
+# Clang precompiled headers can reorder globals
+
+C++ initializes the globals of a file in the order they are defined. When they come from a precompiled header, Clang
+21 and 22 can use a different order, so one global may read another before it exists.
+
+```cpp
+struct S { int v; S(int x) : v(x) {} ~S() {} };
+int make(int);
+namespace n { int unrelated(); }
+namespace n {
+static S width(make(7));
+static S area(width.v * 6);   // 42 normally, 0 from a precompiled header
+}
+```
+
+It happens when a namespace is reopened, inside `extern "C"` blocks, and when globals in a namespace are followed by
+globals outside it. This is stock Clang, without warmcc. Run [`clang-init-order.sh`](clang-init-order.sh) to see it,
+or `tools/init_order.py` to test a header of your own.
+
+warmcc compares both ways of compiling a header block before using it, and leaves out headers that differ.
