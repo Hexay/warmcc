@@ -19,19 +19,31 @@ run() {
     grep -E '^[[:space:]]+[0-9]+ - .*\((Failed|Timeout|SEGFAULT|Subprocess aborted)' "$out/$1-tests.txt" | sort > "$out/$1-failed.txt" || true
 }
 
-WARMCC_DISABLE=1 run plain
+# A finished plain run is reused, so an interrupted comparison can be resumed.
+if [ -f "$out/plain-failed.txt" ]; then
+    echo "plain: $(grep 'tests passed' "$out/plain-tests.txt") (reused)"
+else
+    (export WARMCC_DISABLE=1; run plain)
+fi
 
 : > "$out/log"
-python3 - "$out/build/compile_commands.json" <<'EOF' | WARMCC_INTERNAL_BUILD=1 xargs -0 -P "$jobs" -I{} sh -c '{}'
-import json, shlex, sys
-for e in json.load(open(sys.argv[1])):
-    print(f"cd {shlex.quote(e['directory'])} && {e['command']}", end="\0")
+python3 - "$out/build/compile_commands.json" "$warmcc" "$jobs" <<'EOF'
+import json, os, shlex, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+commands, warmcc, jobs = sys.argv[1:]
+def prepare(entry):
+    argv = shlex.split(entry["command"])
+    argv = argv if argv[0] == warmcc else [warmcc, *argv]  # CMake leaves the launcher out
+    subprocess.run(argv, cwd=entry["directory"], env={**os.environ, "WARMCC_INTERNAL_BUILD": "1"}, check=True)
+with ThreadPoolExecutor(int(jobs)) as pool:
+    list(pool.map(prepare, json.load(open(commands))))
 EOF
 echo "prepared: $(cut -f1,3 "$out/log" | sort | uniq -c | sort -rn | head -5 | tr -s ' \t' ' ' | tr '\n' ';')"
 
 ninja -C "$out/build" -t clean > /dev/null
 : > "$out/log"
 run warm
+grep -q '^warm' "$out/log" || { echo "nothing was compiled from warm headers, so this proves nothing"; exit 1; }
 echo "compiled: $(cut -f1 "$out/log" | sort | uniq -c | tr -s ' \t' ' ' | tr '\n' ';')"
 if cmp -s "$out/plain-failed.txt" "$out/warm-failed.txt"; then
     echo "same result for every test ($(grep -c . "$out/warm-failed.txt" || true) failures in both)"
