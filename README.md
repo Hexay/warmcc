@@ -20,15 +20,18 @@ its headers. Edits after that are fast.
 
 Time to recompile one file after a small edit, debug build:
 
-| Project | Speedup | Same code as plain Clang |
-|---|---|---|
-| Abseil | 3.0x | 60 of 60 files |
-| DuckDB | 1.7x | 58 of 58 files |
-| RocksDB | 1.8x | 43 of 43 files |
+| Project | Speedup | Same code as plain Clang | Fast mode |
+|---|---|---|---|
+| Abseil | 3.0x | 60 of 60 files | 4.7x |
+| DuckDB | 1.7x | 58 of 58 files | 2.4x |
+| RocksDB | 1.8x | 43 of 43 files | 2.5x |
 
 60 files were tried per project. The other 19 (2 in DuckDB, 17 in RocksDB) had headers warmcc would not reuse, so they
 compiled at normal speed. Optimized builds gain less: 3.2x on Abseil, 1.3x on DuckDB. Measure your own project with
 `tools/bench.py`.
+
+**Fast mode** (`export WARMCC_FAST=1`) also reuses template code from headers. The output is no longer byte-identical,
+because Clang emits templates in a different order. Abseil built this way passes all 359 of its tests.
 
 ## Is it safe?
 
