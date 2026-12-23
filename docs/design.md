@@ -7,7 +7,11 @@
    text, the flags, the compiler and every header must be unchanged.
 
 **The check.** The block is compiled as a file of its own, with and without the precompiled header, and the
-unoptimised LLVM IR must be identical. Headers that embed the date or time are refused. If the check fails, warmcc looks for the longest run of includes that passes.
+unoptimised LLVM IR must be identical. Headers that embed the date or time are refused. If the check fails, warmcc
+looks for the longest run of includes that passes.
+
+**After a header edit.** Files that depend on it compile normally once. Those you worked on in the last four hours are
+warmed again in the background.
 
 **What is left alone.** Anything that is not one C++ file compiled with `-c` and `-o`: linking, C, modules,
 `-include`, coverage, existing precompiled headers. These commands run unmodified.
@@ -20,7 +24,8 @@ unoptimised LLVM IR must be identical. Headers that embed the date or time are r
 | `WARMCC_MAX_GB` | Cache size limit, default 10 |
 | `WARMCC_LOG` | Append one line per decision, with the reason, to this file |
 | `WARMCC_DISABLE` | Run every command unmodified |
-| `WARMCC_INSTANTIATE` | Also reuse header templates. 7.3x on Abseil and 3.2x on DuckDB, but Clang emits templates in another order, so output is no longer identical |
+| `WARMCC_JOBS` | Background builds allowed at once, default 2 |
+| `WARMCC_FAST` | Also reuse template code from headers (`-fpch-instantiate-templates`). Faster, but Clang emits templates in another order, so output is no longer byte-identical |
 
 ## Known gaps
 

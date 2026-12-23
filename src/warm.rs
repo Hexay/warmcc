@@ -28,7 +28,7 @@ const KEYED_ENV: &[&str] =
 
 /// Opt-in: faster, but Clang then emits templates in another order, so objects are no longer byte-identical.
 fn instantiates_early() -> bool {
-    std::env::var_os("WARMCC_INSTANTIATE").is_some()
+    std::env::var_os("WARMCC_FAST").is_some()
 }
 
 fn warm_flags(dir: &Path, len: usize) -> [OsString; 4] {
@@ -161,11 +161,8 @@ impl Job {
         cold.args(["-Wno-everything", "-Wno-error", "-Wsystem-headers", "-Wdate-time", "-MMD", "-MF"]);
         let cold = run(cold.arg(dir.join("user.d")))?;
         let warm = run(self.clang_elsewhere().args(warm_flags(dir, len)).arg("-w"))?.stdout;
-        let same = if instantiates_early() {
-            !contains(&warm, b"@llvm.global_ctors") && !contains(&warm, b"@__tls_init")
-        } else {
-            warm == cold.stdout
-        };
+        let starts_nothing = || !contains(&warm, b"@llvm.global_ctors") && !contains(&warm, b"@__tls_init");
+        let same = warm == cold.stdout || (instantiates_early() && starts_nothing());
         Ok(same && !contains(&cold.stderr, b"-Wdate-time"))
     }
 

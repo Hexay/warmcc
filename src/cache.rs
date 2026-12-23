@@ -5,7 +5,9 @@ use crate::deps;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
+
+const RECENT: Duration = Duration::from_secs(4 * 3600);
 
 pub struct Cache {
     pub root: PathBuf,
@@ -111,9 +113,16 @@ impl Cache {
         })
     }
 
-    /// Limits background builds across all processes. Released when the file is dropped.
+    /// True if a warm compile used or built this entry in the last few hours.
+    pub fn used_recently(&self, key: &str) -> bool {
+        let used = fs::metadata(self.root.join("entries").join(key)).and_then(|m| m.modified());
+        used.is_ok_and(|t| t.elapsed().is_ok_and(|age| age < RECENT))
+    }
+
+    /// Limits background builds across all processes to `WARMCC_JOBS`. Released when the file is dropped.
     pub fn build_slot(&self) -> Option<File> {
-        (0..2).find_map(|i| {
+        let jobs = std::env::var("WARMCC_JOBS").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+        (0..jobs).find_map(|i| {
             let f = File::create(self.root.join("slots").join(i.to_string())).ok()?;
             f.try_lock().ok().map(|_| f)
         })

@@ -3,7 +3,7 @@
 Faster C++ rebuilds with the Clang you already have.
 
 When you edit a `.cpp` file, most of the compile time goes to parsing the same headers again. warmcc remembers them,
-so only your code is compiled. In debug builds that makes a recompile about 2 to 3.5 times faster, with the same
+so only your code is compiled. In debug builds that makes a recompile about 2 to 3 times faster, with the same
 machine code out.
 
 ## Use it
@@ -22,11 +22,13 @@ Time to recompile one file after a small edit, debug build:
 
 | Project | Speedup | Same code as plain Clang |
 |---|---|---|
-| Abseil | 3.1x to 3.6x | 12 of 12 files |
-| DuckDB | 1.9x to 2.3x | 10 of 10 files |
-| RocksDB | 1.7x on 12 of 14 files | 12 of 12 files |
+| Abseil | 3.0x | 60 of 60 files |
+| DuckDB | 1.7x | 58 of 58 files |
+| RocksDB | 1.8x | 43 of 43 files |
 
-Optimized builds gain less: 3.2x on Abseil, 1.3x on DuckDB. Measure your own project with `tools/bench.py`.
+60 files were tried per project. The other 19 (2 in DuckDB, 17 in RocksDB) had headers warmcc would not reuse, so they
+compiled at normal speed. Optimized builds gain less: 3.2x on Abseil, 1.3x on DuckDB. Measure your own project with
+`tools/bench.py`.
 
 ## Is it safe?
 

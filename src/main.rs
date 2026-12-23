@@ -67,12 +67,15 @@ fn prepare(argv: &[OsString]) -> Result<(Cache, Job), String> {
 fn try_warm(argv: &[OsString]) -> Result<(), String> {
     let (cache, job) = prepare(argv)?;
     let edited = cache.source_was_edited(&job.file_key, &warm::hash(&[&job.source]));
-    let entry = cache.load(&job.key).filter(|e| e.is_fresh());
-    let Some(entry) = entry else {
-        if edited {
+    let entry = cache.load(&job.key);
+    let header_changed = entry.as_ref().is_some_and(|e| !e.is_fresh());
+    let Some(entry) = entry.filter(|_| !header_changed) else {
+        // Someone is working on this file: its text changed, or it was warm until a header did.
+        let warming = edited || (header_changed && cache.used_recently(&job.key));
+        if warming {
             build_in_background(argv);
         }
-        return Err(if edited { "cold, warming" } else { "cold" }.into());
+        return Err(if warming { "cold, warming" } else { "cold" }.into());
     };
     let Some(dir) = &entry.dir else { return Err("headers refused".into()) };
     cache.touch(&job.key);

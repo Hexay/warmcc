@@ -125,12 +125,10 @@ fn header_edits_are_never_missed() {
     p.body("int g() { return f(); }");
     assert_eq!(p.warmcc().0, "warm");
     p.write("sub dir/h.h", &HEADER.replace("return 1", "return 2"));
-    assert_eq!(p.warmcc().1, "cold");
-    p.assert_same_object();
-    p.body("int g() { return f() + 1; }");
     assert_eq!(p.warmcc().1, "cold, warming");
+    p.assert_same_object();
     assert_eq!(p.wait_for_builds(2), "done");
-    p.body("int g() { return f() + 2; }");
+    p.body("int g() { return f() + 1; }");
     assert_eq!(p.warmcc().0, "warm");
     p.assert_same_object();
 }
@@ -188,7 +186,7 @@ fn a_new_header_that_shadows_an_old_one_is_noticed() {
     assert_eq!(p.warmcc().0, "warm");
     fs::create_dir_all(p.dir.join("first/lib")).unwrap();
     p.write("first/lib/x.h", "inline int x() { return 1; }\n");
-    assert_eq!(p.warmcc().1, "cold");
+    assert_eq!(p.warmcc().1, "cold, warming");
     p.assert_same_object();
 }
 
