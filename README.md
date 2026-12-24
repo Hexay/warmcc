@@ -33,14 +33,14 @@ Time to recompile one file after a small edit, debug build:
 
 | Project | Speedup | Same code as plain Clang | Fast mode |
 |---|---|---|---|
-| Abseil | 3.2x | 60 of 60 files | 4.1x |
-| DuckDB | 1.9x | 58 of 58 files | 3.0x |
-| RocksDB | 1.9x | 43 of 43 files | 2.5x |
+| Abseil | 2.9x | 60 of 60 files | 4.1x |
+| DuckDB | 1.8x | 58 of 58 files | 2.9x |
+| RocksDB | 1.8x | 43 of 43 files | 2.5x |
 
 All 359 of Abseil's tests pass when every file is built this way, in either mode.
 
 60 files were tried per project. The other 19 (2 in DuckDB, 17 in RocksDB) had headers warmcc would not reuse, so they
-compiled at normal speed. Optimized builds gain less: 2.7x on Abseil, 1.5x on DuckDB.
+compiled at normal speed. Optimized builds gain less: 2.4x on Abseil, 1.4x on DuckDB.
 
 `warmcc --stats` shows what it did for your project, and why any files were not sped up.
 
