@@ -34,8 +34,10 @@ Time to recompile one file after a small edit, debug build:
 | Project | Speedup | Same code as plain Clang | Fast mode |
 |---|---|---|---|
 | Abseil | 3.2x | 60 of 60 files | 4.1x |
-| DuckDB | 1.8x | 58 of 58 files | 3.0x |
+| DuckDB | 1.9x | 58 of 58 files | 3.0x |
 | RocksDB | 1.9x | 43 of 43 files | 2.5x |
+
+All 359 of Abseil's tests pass when every file is built this way, in either mode.
 
 60 files were tried per project. The other 19 (2 in DuckDB, 17 in RocksDB) had headers warmcc would not reuse, so they
 compiled at normal speed. Optimized builds gain less: 2.7x on Abseil, 1.5x on DuckDB.
@@ -44,7 +46,7 @@ compiled at normal speed. Optimized builds gain less: 2.7x on Abseil, 1.5x on Du
 
 **Fast mode** (`export WARMCC_FAST=1`) also reuses template code from headers. It is experimental: a template used by a
 header can miss an overload or definition that your `.cpp` adds later, which can change results or fail to link. See
-[the details](docs/design.md#fast-mode). Abseil built this way passes all 359 of its tests.
+[the details](docs/design.md#fast-mode).
 
 ## Is it safe?
 
