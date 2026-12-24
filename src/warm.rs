@@ -5,7 +5,8 @@ use crate::cache::{Cache, Entry, Kind};
 use crate::inputs::linked_directories;
 use crate::paths::Paths;
 use crate::text::{normalised, without_comments};
-use crate::{child, completes, deps, messages, names};
+use crate::{child, completes, deps, emitted, messages, names};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -27,7 +28,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 12;
+const FORMAT: u32 = 13;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -44,10 +45,11 @@ const KEYED_ENV: &[&str] = &[
 pub const SECOND_NAME: &str = "reaches a header by a second name";
 
 /// See `fields`.
+const MARKED_NAME: &str = "uses a name that a header marks";
 const UNUSED_FIELD: &str = "a private field may be unused";
 
 /// Why a warm compile was thrown away although it worked; see `names`.
-pub const NEW_NAMES: &str = "new template names";
+pub const NEW_NAMES: &str = "new symbol names";
 
 /// Opt-in: faster, but Clang then emits templates in another order, so objects are no longer byte-identical.
 pub fn instantiates_early() -> bool {
@@ -175,7 +177,7 @@ impl Job {
         let (marked, at_risk) = (marked.map_err(|_| "cache cleared")?, at_risk.map_err(|_| "cache cleared")?);
         let body = String::from_utf8_lossy(&self.source[entry.preamble_len..]);
         if marked.lines().any(|name| body.contains(name)) {
-            return Err("uses a name that a header marks");
+            return Err(MARKED_NAME);
         }
         let unused = |others: &[String]| {
             !at_risk.is_empty() && completes::may_be_unused(&at_risk, &self.text_after(entry, others))
@@ -185,6 +187,7 @@ impl Job {
         if !includes_more && unused(&[]) {
             return Err(UNUSED_FIELD);
         }
+        let inline = self.expected_symbols(entry, dir).map_err(|_| "cache cleared")?;
         let columns = messages::columns(&self.compile.shared);
         if columns.is_some_and(|c| messages::reach(&saved_warnings, c)) {
             return Err("header warnings need wrapping");
@@ -218,10 +221,16 @@ impl Job {
         if deps::reopens(&others, &headers().map(|h| h.stamp.as_deref()).collect()) {
             return Err(SECOND_NAME);
         }
+        if !marked.is_empty() && !others.is_empty() {
+            let text = self.text_after(entry, &others);
+            if marked.lines().any(|name| text.contains(name)) {
+                return Err(MARKED_NAME);
+            }
+        }
         if unused(&others) {
             return Err(UNUSED_FIELD);
         }
-        let names = names::in_object(&self.compile.object).ok_or("no object file")?;
+        let names = names::in_object(&self.compile.object, inline.as_ref()).ok_or("no object file")?;
         let sanitized = self.compile.shared.iter().any(|f| f.starts_with("-fsanitize="));
         if sanitized && fs::read(&self.compile.object).is_ok_and(|object| paths.remain_in(&object)) {
             return Err("a sanitizer names a header differently");
@@ -247,6 +256,11 @@ impl Job {
             .and_then(|()| io::stdout().flush())
             .and_then(|()| io::stderr().write_all(&messages::join(&saved_warnings, &fresh, coloured)));
         shown.map_err(|_| "output closed")
+    }
+
+    /// See `emitted`.
+    pub fn expected_symbols(&self, entry: &Entry, dir: &Path) -> io::Result<Option<HashSet<Vec<u8>>>> {
+        emitted::expected(dir, &self.text_after(entry, &[]))
     }
 
     /// The rest of the source and the `others` that clang read for it, without comments.

@@ -73,9 +73,6 @@ fn a_field_with_an_active_initializer_is_checked() {
         p.assert_warm_and_same("int g() { return 1; }");
         assert_plain_and_same(&p, "int A::f() { return 2; }", "a private field may be unused");
     }
-    let written = project("active-written", &["-Wall"], "class A { int* x = new int(1); public: A() {} int f(); };\n");
-    written.warm_up();
-    written.assert_warm_and_same("int A::f() { return 2; }");
 }
 
 #[test]

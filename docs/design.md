@@ -57,6 +57,12 @@ written afterwards would look finished to the next `make`.
 `section` are refused, as are constants tagged with `type_tag_for_datatype`. A function may have a section, but a source
 that names the same one is compiled normally.
 
+**Functions reached by symbol.** Clang itself calls some functions by name, such as `__cxa_pure_virtual`, and so do
+`weakref` and `asm("name")`. If a precompiled header defines one, Clang forgets to emit it. So if an object lacks a symbol
+that the headers may define, and a normal compile did not lack it, the result is discarded. With `-flto` this cannot be seen.
+
+**Lists of file names.** With flags such as `-fsanitize-ignorelist`, headers are only reused if their names stay as they are.
+
 **Discarded results.** If the precompiled headers worked but the result could not be used three times in a row, warmcc
 only tries again on every eighth compile, until it works or a header changes.
 
@@ -111,6 +117,7 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 - A private field that becomes unused gets no warning if something else of the same name is still used in that file, or if
   the class's functions are defined by a macro or through another name for the class.
 - With `-g`, a template that takes a lambda from a header has the header's absolute path in its name.
+- When compiling for Windows, types without a name can get other symbol names.
 - If a source reads itself with `#embed __FILE__`, its second entry in the dependency file is missing.
 - Headers that define ordinary functions, such as `-inl.h` files, are often refused: Clang emits those functions in
   another order from a precompiled header.

@@ -261,12 +261,12 @@ fn template_names_are_spelled_as_in_a_normal_compile() {
     p.assert_warm_and_same("int f() { return 1; }");
     // A name that is new but right costs one normal compile.
     p.body("int f() { return n::detail::one(1); }");
-    assert_eq!(p.warmcc().1, "new template names");
+    assert_eq!(p.warmcc().1, "new symbol names");
     p.assert_same_object();
     p.assert_warm_and_same("int f() { return n::detail::one(2); }");
     // Here a precompiled header makes clang write `detail::is` for `is`.
     p.body("int f() { n::box<int> b; return n::detail::one(b); }");
-    assert_eq!(p.warmcc().1, "new template names");
+    assert_eq!(p.warmcc().1, "new symbol names");
     p.assert_same_object();
     p.body("int f() { n::box<int> b; return n::detail::one(b) + 1; }");
     assert_eq!(p.warmcc().1, "headers refused");

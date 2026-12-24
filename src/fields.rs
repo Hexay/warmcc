@@ -33,7 +33,6 @@ struct Class {
     name: String,
     depth: usize,
     private: bool,
-    constructor_written: bool,
     fields: Vec<Field>,
     /// Address and name of each function that is not known to be defined.
     missing: Vec<(String, String)>,
@@ -46,8 +45,6 @@ struct Field {
     /// Of its type, if that is a class.
     class: Option<String>,
     exempt: bool,
-    /// Whether its initializer does something, which is a use in a constructor that is written out.
-    runs: bool,
 }
 
 #[derive(Default)]
@@ -169,13 +166,9 @@ impl Tree {
         }
         let inside_field = self.in_field.is_some_and(|at| depth > at);
         let Some(class) = self.open.last_mut() else { return };
-        if inside_field && (kind == "UnusedAttr" || kind.ends_with("CallExpr") || kind == "CXXNewExpr") {
-            let always = kind == "UnusedAttr";
-            class
-                .fields
-                .last_mut()
-                .into_iter()
-                .for_each(|f| *(if always { &mut f.exempt } else { &mut f.runs }) = true);
+        // One whose initializer does something is used only if a constructor runs that, which is not known here.
+        if inside_field && kind == "UnusedAttr" {
+            class.fields.last_mut().into_iter().for_each(|f| f.exempt = true);
         }
         if kind == "FunctionDecl" && depth == class.depth + 2 {
             class.friends.extend(name.clone().map(|n| (words[1].to_owned(), n)));
@@ -192,14 +185,13 @@ impl Tree {
             "FieldDecl" if class.private && !words.contains(&"referenced") => {
                 let Some(name) = name else { return };
                 let of = node.rsplit('\'').nth(1).and_then(last_name);
-                class.fields.push(Field { name, class: of, exempt: false, runs: false });
+                class.fields.push(Field { name, class: of, exempt: false });
                 self.in_field = Some(depth);
             }
             _ if function => {
                 let ends = node.rsplit('\'').next().unwrap_or_default().split(' ').collect::<Vec<_>>();
                 let settled = ["default", "delete", "pure"].iter().any(|w| ends.contains(w));
                 let name = name.unwrap_or_default().replace('~', "");
-                class.constructor_written |= kind == "CXXConstructorDecl" && !settled;
                 if !settled || (kind == "CXXDestructorDecl" && ends.contains(&"pure")) {
                     class.missing.push((words[1].to_owned(), format!("{}::{name}", class.name)));
                 }
@@ -262,8 +254,7 @@ impl Tree {
             if missing.is_empty() {
                 continue;
             }
-            let used = |f: &Field| f.exempt || (f.runs && class.constructor_written);
-            for f in class.fields.iter().filter(|f| !used(f) && !f.class.as_ref().is_some_and(runs_code)) {
+            for f in class.fields.iter().filter(|f| !f.exempt && !f.class.as_ref().is_some_and(runs_code)) {
                 out.insert(format!("{}\t{}\n", f.name, missing.join(" ")));
             }
         }

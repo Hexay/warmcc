@@ -3,6 +3,7 @@
 //! Clang stores `inc/./a.h` as `/project/inc/a.h`. That shows in messages, and in what `__builtin_FILE()` gives inside
 //! a template, which `assert` and `std::source_location` use. Both are put back to the name clang first used.
 
+use crate::text::is_word;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -79,6 +80,12 @@ impl Paths {
         while let Some(at) = rest.find('/') {
             out += &rest[..at];
             rest = &rest[at..];
+            // Within a longer path.
+            if out.ends_with(|c: char| is_word(c) || matches!(c, '/' | '.' | '-' | ':' | '+' | '~')) {
+                out.push('/');
+                rest = &rest[1..];
+                continue;
+            }
             let ends = rest.bytes().take(longest + 1).enumerate().filter(|(_, b)| *b == b':').map(|(i, _)| i);
             let found = ends.filter_map(|end| Some((end, self.0.get(&rest[..end])?))).next();
             let (len, name) = found.map_or((1, "/"), |(end, name)| (end, name));

@@ -6,7 +6,7 @@ use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::{is_word, normalised};
 use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{args, attributes, child, deps, fields, pragmas, search};
+use crate::{args, attributes, child, deps, emitted, fields, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -22,7 +22,7 @@ fn contains(text: &[u8], needle: &str) -> bool {
 }
 
 /// `None` if clang rejects the input. A failure for any other reason must not be held against a header.
-fn if_ok(out: Output) -> io::Result<Option<Output>> {
+pub fn if_ok(out: Output) -> io::Result<Option<Output>> {
     if child::was_stopped(out.status) || contains(&out.stderr, "No space left on device") {
         return Err(io::Error::other("clang was stopped, or the disk is full"));
     }
@@ -51,8 +51,10 @@ impl Job {
             && self.names_can_be_kept(dir, &text)?
             && self.precompile(dir, preamble)?
             && self.behaves_the_same(dir, len)?
+            && self.sections_are_kept(dir, &text)?
             && self.marks_are_kept(dir, preamble, &text, &paths)?
             && self.fields_are_kept(dir, preamble, &text, &paths)?;
+        emitted::save(dir, &text)?;
         let plan = self.plan().filter(|p| !p.hides_flags(&self.compile.shared));
         // A file that came or went meanwhile may have been seen by some of these steps only.
         if !inputs.headers.iter().all(Header::is_fresh) {
@@ -107,6 +109,17 @@ impl Job {
     fn names_can_be_kept(&self, dir: &Path, preprocessed: &str) -> io::Result<bool> {
         let Some(paths) = Paths::changed(preprocessed, &deps::working_directories()) else { return Ok(false) };
         paths.save(dir)?;
+        // Clang looks for the stored names in these lists, and bitcode hides the names that sanitizers put there.
+        let by_path = |f: &String| {
+            let lists =
+                ["-fsanitize-ignorelist=", "-fsanitize-blacklist=", "-fsanitize-system-", "-fsanitize-coverage-"];
+            lists.iter().chain(&["-fprofile-list=", "-fxray-"]).any(|l| f.starts_with(l))
+        };
+        let flags = || self.compile.shared.iter();
+        let hidden = flags().any(|f| f.starts_with("-flto")) && flags().any(|f| f.starts_with("-fsanitize="));
+        if !paths.is_empty() && (hidden || flags().any(by_path)) {
+            return Ok(false);
+        }
         // Clang applies only one mapping to a name, so ours would replace the user's.
         let mapped = |f: &String| f.starts_with("-fmacro-prefix-map") || f.starts_with("-ffile-prefix-map");
         // An attribute that puts the header name where neither a mapping nor `Paths::remain_in` reaches.
@@ -155,8 +168,8 @@ impl Job {
                 return Ok(false);
             }
         }
-        pragmas::add_users(&texts, &mut marked);
         marked.extend(sections);
+        pragmas::add_users(&texts, &mut marked);
         fs::write(dir.join("marked"), marked.into_iter().collect::<Vec<_>>().join("\n"))?;
         if pushed.is_empty() {
             return Ok(true);
@@ -212,7 +225,7 @@ impl Job {
         self.plan().filter(|p| !p.hides_flags(&self.compile.shared)).map(|p| p.id()).unwrap_or_default()
     }
 
-    fn clang(&self) -> Command {
+    pub fn clang(&self) -> Command {
         self.clang_with(self.compile.shared.iter())
     }
 
@@ -222,12 +235,12 @@ impl Job {
         c
     }
 
-    fn forced_includes(&self) -> impl Iterator<Item = &str> {
+    pub fn forced_includes(&self) -> impl Iterator<Item = &str> {
         self.compile.forced_includes.iter().flat_map(|f| ["-include", f])
     }
 
     /// Names the source as input but has clang read `text` instead, so includes and locations come out right.
-    fn in_place_of_source(&self, text: &Path) -> [OsString; 5] {
+    pub fn in_place_of_source(&self, text: &Path) -> [OsString; 5] {
         let mut remap = self.compile.source.clone().into_os_string();
         remap.push(";");
         remap.push(text);

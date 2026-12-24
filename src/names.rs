@@ -7,18 +7,22 @@
 //! that function's ABI tag, as in `split[abi:cxx11]`. Another file may then ask the linker for the other name. A normal
 //! compile shows the right ones, so those are remembered.
 
-use std::collections::BTreeSet;
+use crate::symbols;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 pub type Names = BTreeSet<u64>;
 
-/// The names at risk in an object file, hashed. `None` if there is no such file.
-pub fn in_object(path: &Path) -> Option<Names> {
+/// The names at risk in an object file, hashed. `None` if there is no such file. With them go the symbols it lacks: all
+/// of them, or for a warm compile the `expected` ones; see `emitted`.
+pub fn in_object(path: &Path, expected: Option<&HashSet<Vec<u8>>>) -> Option<Names> {
     // Reading a pipe would never end.
     fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
-    Some(at_risk(&fs::read(path).ok()?).map(hashed).collect())
+    let object = fs::read(path).ok()?;
+    let lacks = symbols::undefined(&object).into_iter().filter(|s| expected.is_none_or(|e| e.contains(*s)));
+    Some(at_risk(&object).chain(lacks).map(hashed).collect())
 }
 
 fn hashed(name: &[u8]) -> u64 {

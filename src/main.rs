@@ -7,6 +7,7 @@ mod check;
 mod child;
 mod completes;
 mod deps;
+mod emitted;
 mod fields;
 mod history;
 mod inputs;
@@ -18,6 +19,7 @@ mod pragmas;
 mod preamble;
 mod questions;
 mod search;
+mod symbols;
 mod text;
 mod warm;
 
@@ -147,7 +149,8 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
         history::record(Some(cache), "warm", "", &job.compile.source, started.elapsed());
         return ExitCode::SUCCESS;
     };
-    let warm_names = (why == warm::NEW_NAMES).then(|| names::in_object(object)).flatten();
+    let expected = || entry.as_ref().and_then(|e| job.expected_symbols(e, e.dir.as_ref()?).ok());
+    let warm_names = (why == warm::NEW_NAMES).then(|| names::in_object(object, expected()?.as_ref())).flatten();
     let discarded = deps::stamp(object) != before;
     // If this compile is stopped, the rejected object must not pass for its result.
     if discarded && object.is_file() {
@@ -162,7 +165,7 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
         }
     };
     history::record(Some(cache), "plain", why, &job.compile.source, started.elapsed());
-    let names = status.success().then(|| names::in_object(object)).flatten().unwrap_or_default();
+    let names = status.success().then(|| names::in_object(object, None)).flatten().unwrap_or_default();
     if status.success() {
         cache.remember_names(&job.file_key, &names);
     }
