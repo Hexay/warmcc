@@ -39,7 +39,8 @@ Clang can forget its include guard and report the second name. warmcc then compi
 been fine, but there is no cheap way to tell.
 
 **Header names.** Clang stores the header `inc/./a.h` as `/project/inc/a.h`. That would show in messages, and in what
-`assert` and `std::source_location` report from templates. warmcc puts the original names back.
+`assert` and `std::source_location` report from templates. warmcc puts the original names back. If a header is included under two names and it is not clear
+which one counts, it is not reused. Since Clang 23 this is more common, as in some files of GLM.
 
 ## Commands
 
@@ -76,6 +77,8 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 - With `-g`, headers beside the source can be listed under another directory entry. Clang builds that record their
   command line, such as Debian's Clang 18, record warmcc's extra arguments too.
 - Compiler-made names of file-local lambdas can be numbered differently.
+- With UndefinedBehaviorSanitizer, Clang 23 stores some type names twice, and fewer of them with warmcc. The program does
+  the same; `tools/same_ir.py` shows this.
 - Quoted source lines in messages have fewer colours. Some warnings about templates, such as `-Wunsafe-buffer-usage`,
   can come in another order.
 - With `-Weverything` or `-Wunused-macros`, headers after the source file's first `#define` are not reused.

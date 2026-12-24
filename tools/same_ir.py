@@ -38,13 +38,24 @@ def written_out(ir):
     return kept, collections.Counter(expand(c) for c in constants.values())
 
 
-def build_pch(warmcc, command, cwd, folder):
+def build_pch(warmcc, command, entry, folder):
+    """warmcc only prepares a header for a file that was edited, so this adds an empty line for a moment."""
     env = {**os.environ, "WARMCC_DIR": folder + "/cache", "WARMCC_LOG": folder + "/log"}
-    for _ in range(2):
-        subprocess.run([warmcc, *command, "-c", "-o", folder + "/x.o"], cwd=cwd, env=env, capture_output=True)
-    deadline = time.time() + 120
-    while "build\t" not in open(folder + "/log").read() and time.time() < deadline:
-        time.sleep(0.1)
+    source = os.path.join(entry["directory"], entry["file"])
+    original, times = open(source, "rb").read(), os.stat(source)
+    compile_once = [warmcc, *command, "-c", "-o", folder + "/x.o"]
+    try:
+        subprocess.run(compile_once, cwd=entry["directory"], env=env, capture_output=True)
+        with open(source, "ab") as f:
+            f.write(b"\n")
+        subprocess.run(compile_once, cwd=entry["directory"], env=env, capture_output=True)
+        deadline = time.time() + 120
+        while "build\t" not in open(folder + "/log").read() and time.time() < deadline:
+            time.sleep(0.1)
+    finally:
+        with open(source, "wb") as f:
+            f.write(original)
+        os.utime(source, ns=(times.st_atime_ns, times.st_mtime_ns))
     found = glob.glob(folder + "/cache/pch/*/p.pch")
     return os.path.dirname(found[0]) if found else None
 
@@ -64,7 +75,7 @@ def compare(warmcc, entry):
     del command[at : at + 2]
     command.remove("-c")
     with tempfile.TemporaryDirectory(dir=os.environ.get("BENCH_TMP")) as folder:
-        pch = build_pch(warmcc, command, entry["directory"], folder)
+        pch = build_pch(warmcc, command, entry, folder)
         if not pch:
             return "no precompiled header"
         ir = ["-g0", "-w", "-Xclang", "-disable-llvm-passes", "-S", "-emit-llvm", "-o", "-"]
