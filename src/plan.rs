@@ -4,7 +4,7 @@
 use crate::warm::hash;
 use std::process::Command;
 
-/// Arguments that write files or report on a compile. None come from flags warmcc accepts, so they were hidden from it.
+/// Arguments that write files or report on a compile. Unless they are on the command line, they were hidden from warmcc.
 const HIDDEN: &[&str] = &[
     "-dependency-file",
     "-stats-file",
@@ -27,8 +27,9 @@ impl Plan {
         driver_command(&String::from_utf8_lossy(&out.stderr)).map(Self)
     }
 
-    pub fn hides_flags(&self) -> bool {
-        self.0.iter().any(|a| HIDDEN.contains(&a.as_str()))
+    /// True if there is a flag that matters and is not among the `shown` ones.
+    pub fn hides_flags(&self, shown: &[String]) -> bool {
+        self.0.iter().any(|a| HIDDEN.contains(&a.as_str()) && !shown.contains(a))
     }
 
     pub fn id(&self) -> String {

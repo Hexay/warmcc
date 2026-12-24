@@ -80,7 +80,10 @@ impl Job {
         if [";", "??", "/./"].iter().any(|odd| path.contains(odd)) {
             return Err("unusual source path".into());
         }
-        let cuts = crate::preamble::scan(&source);
+        let mut cuts = crate::preamble::scan(&source);
+        if compile.warns_about_macros() {
+            cuts.retain(|cut| !crate::preamble::defines_macros(&source[..*cut]));
+        }
         let full_len = *cuts.last().ok_or("no usable preamble")?;
         // Reading back a pipe would never end.
         if compile.depfile.as_ref().is_some_and(|d| fs::metadata(d).is_ok_and(|m| !m.is_file())) {

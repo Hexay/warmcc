@@ -37,13 +37,22 @@ const KNOWN: &str = "-pthread -pedantic -pedantic-errors -ansi -w -pipe -nostdin
 const KNOWN_PREFIXES: &str = "-D -U -I -F -isystem -iquote -idirafter -O -W -g -f -m -std= -stdlib= --std= --target= \
     --sysroot= --gcc-toolchain= --gcc-install-dir= --gcc-triple= --rtlib= -rtlib= \
     --unwindlib= -unwindlib= -resource-dir=";
-const REFUSED_PREFIXES: &str = "-Wp, -Wunused-macros -Weverything -Wmax-tokens -Winclude-next-absolute-path -fmodule \
+const REFUSED_PREFIXES: &str = "-Wp, -Wmax-tokens -Winclude-next-absolute-path -fmodule \
     -fcxx-modules -fpch -fprebuilt-module -fprofile-arcs -ftest-coverage -fcoverage-mapping -fsyntax-only -fdebug-macro \
     -fcrash -ftime- -fsave- -foptimization-record -fstack-usage -fplugin -fpass-plugin -fproc-stat-report -fdump \
     -fdiagnostics-format -fembed-bitcode -fopenacc -fdiagnostics-show-hotness -frecord- -fworking-directory -fdebug-compilation-dir \
     -ffile-compilation-dir -gen-reproducer -gmodules -g3 -ggdb3 -grecord";
 
+/// These warn about macros that the source file itself defines, which a precompiled header forgets.
+const WARNS_ABOUT_MACROS: &str = "-Wunused-macros -Weverything";
+
 const SOURCE_EXTENSIONS: &[&str] = &["cc", "cpp", "cxx", "c++", "cp", "C", "CPP"];
+
+impl Compile {
+    pub fn warns_about_macros(&self) -> bool {
+        self.shared.iter().any(|a| one_of(WARNS_ABOUT_MACROS, a))
+    }
+}
 
 /// `Err` carries the reason the command must run unmodified.
 pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
@@ -129,7 +138,8 @@ fn is_known(flag: &str) -> bool {
 pub fn is_plain_config(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else { return false };
     let mut words = text.lines().filter(|l| !l.trim_start().starts_with('#')).flat_map(str::split_whitespace);
-    let safe_flag = |w| is_known(w) || one_of(TAKES_VALUE, w) || starts(LATER_PREFIXES, w);
+    let safe_flag =
+        |w| (is_known(w) && !one_of(WARNS_ABOUT_MACROS, w)) || one_of(TAKES_VALUE, w) || starts(LATER_PREFIXES, w);
     !text.contains(['"', '\'', '\\', '@']) && words.all(|w| w != "-Xclang" && (!w.starts_with('-') || safe_flag(w)))
 }
 

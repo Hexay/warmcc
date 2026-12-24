@@ -67,7 +67,7 @@ impl Job {
         consulted.present.retain(|p| !included.contains(p));
         // A new or changed configuration file shows in the plan.
         let configured = search.config_files.iter().any(|f| !args::is_plain_config(Path::new(f)));
-        let plan = self.plan().filter(|p| !p.hides_flags());
+        let plan = self.plan().filter(|p| !p.hides_flags(&self.compile.shared));
         let usable = usable && !configured && !consulted.unclear && plan.is_some();
         let present = consulted.present.into_iter();
         headers.extend(present.map(|path| Header { path, stamp: Some(ANY.into()), kind: Kind::Unlisted }));
@@ -167,7 +167,7 @@ impl Job {
     }
 
     pub fn plan_id(&self) -> String {
-        self.plan().filter(|p| !p.hides_flags()).map(|p| p.id()).unwrap_or_default()
+        self.plan().filter(|p| !p.hides_flags(&self.compile.shared)).map(|p| p.id()).unwrap_or_default()
     }
 
     fn clang(&self) -> Command {

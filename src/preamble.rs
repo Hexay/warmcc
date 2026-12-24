@@ -45,6 +45,11 @@ pub fn scan(src: &[u8]) -> Vec<usize> {
     cuts
 }
 
+/// True if the text may define a macro. Also counts comments that say so.
+pub fn defines_macros(text: &[u8]) -> bool {
+    text.windows(7).any(|w| w.starts_with(b"define") && w[6] != b'd')
+}
+
 fn directive_name(line: &[u8]) -> &[u8] {
     let rest = line[1..].trim_ascii_start();
     let len = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();

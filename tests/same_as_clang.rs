@@ -262,3 +262,15 @@ fn template_names_are_spelled_as_in_a_normal_compile() {
     assert_eq!(p.warmcc().1, "headers refused");
     p.assert_same_object();
 }
+
+#[test]
+fn every_warning_is_kept() {
+    let mut p = Project::new("everything", &["-Weverything"], "#define UNUSED 1\ninline int v(int x) { return x; }\n");
+    let includes = p.includes;
+    p.warm_up();
+    p.assert_warm_and_same("int g(long x) { int y; return v(x); }");
+    // Clang warns about an unused macro of the source file, but not from a precompiled header.
+    p.includes = Box::leak(format!("#define MINE 1\n{includes}").into_boxed_str());
+    p.body("int a;");
+    assert_eq!(p.warmcc().1, "no usable preamble");
+}
