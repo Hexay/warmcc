@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use std::{fs, io};
 
-#[derive(PartialEq)]
 pub struct Inputs {
     pub headers: Vec<Header>,
     /// Whether a header asks for a file in a way that could not be followed.
@@ -18,12 +17,11 @@ pub struct Inputs {
 }
 
 impl Job {
-    /// Takes the headers that clang read. Asking again later shows whether anything changed in between.
+    /// Takes the headers that clang read.
     pub fn inputs(&self, read: &[String], preamble: &[u8], search: &Search, started: SystemTime) -> io::Result<Inputs> {
         let mut headers = Vec::new();
         for path in read {
-            let changed = fs::metadata(path)?.modified()?;
-            let stamp = deps::stamp(Path::new(path)).filter(|_| changed < started);
+            let stamp = deps::stamp(Path::new(path)).filter(|_| deps::is_older(Path::new(path), started));
             let stamp = Some(stamp.ok_or_else(|| io::Error::other("header changed during build"))?);
             headers.push(Header { kind: Kind::System, path: path.clone(), stamp });
         }

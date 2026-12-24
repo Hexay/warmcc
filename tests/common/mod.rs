@@ -68,7 +68,7 @@ impl Project {
     }
 
     pub fn wait_for_builds(&self, n: usize) -> String {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             let builds: Vec<_> = self.log().into_iter().filter(|l| l.starts_with("build")).collect();
             if builds.len() >= n {

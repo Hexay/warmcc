@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The file, existing only for clang, that a preamble is precompiled from. It appears to lie beside the source.
 pub const PREAMBLE_NAME: &str = ".warmcc-preamble.hpp";
@@ -130,6 +131,13 @@ pub fn stamp(path: &Path) -> Option<String> {
     let m = fs::metadata(path).ok()?;
     let (written, changed) = ((m.mtime(), m.mtime_nsec()), (m.ctime(), m.ctime_nsec()));
     Some(format!("{} {written:?} {changed:?} {}", m.size(), m.ino()))
+}
+
+/// Whether a file was last written, and last put in its place, before then.
+pub fn is_older(path: &Path, then: SystemTime) -> bool {
+    let Ok(m) = fs::metadata(path) else { return false };
+    let placed = u64::try_from(m.ctime()).map(|s| UNIX_EPOCH + Duration::new(s, m.ctime_nsec() as u32));
+    m.modified().is_ok_and(|t| t < then) && placed.is_ok_and(|t| t < then)
 }
 
 #[cfg(test)]

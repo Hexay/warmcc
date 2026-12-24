@@ -39,7 +39,6 @@ pub const ANY: &str = "any";
 pub const FOLDER: &str = "folder";
 
 /// A file the preamble depends on. `stamp` is `None` for one that must stay absent.
-#[derive(PartialEq)]
 pub struct Header {
     pub path: String,
     pub stamp: Option<String>,
@@ -56,16 +55,21 @@ pub enum Kind {
 
 const KINDS: [(Kind, &str); 3] = [(Kind::User, "user"), (Kind::System, "system"), (Kind::Unlisted, "unlisted")];
 
+impl Header {
+    /// Whether the file is still as it was.
+    pub fn is_fresh(&self) -> bool {
+        let path = Path::new(&self.path);
+        match self.stamp.as_deref() {
+            Some(ANY) => path.exists(),
+            Some(FOLDER) => path.is_dir(),
+            stamp => deps::stamp(path).as_deref() == stamp,
+        }
+    }
+}
+
 impl Entry {
     pub fn is_fresh(&self) -> bool {
-        self.headers.iter().all(|h| {
-            let path = Path::new(&h.path);
-            match h.stamp.as_deref() {
-                Some(ANY) => path.exists(),
-                Some(FOLDER) => path.is_dir(),
-                stamp => deps::stamp(path).as_deref() == stamp,
-            }
-        })
+        self.headers.iter().all(Header::is_fresh)
     }
 
     pub fn header_paths(&self, with_system: bool) -> Vec<String> {

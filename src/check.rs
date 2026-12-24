@@ -1,6 +1,6 @@
 //! Precompiling a preamble and proving that using it changes nothing. See docs/design.md.
 
-use crate::cache::{Entry, Kind};
+use crate::cache::{Entry, Header, Kind};
 use crate::paths::{Paths, system_files};
 use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
@@ -51,7 +51,7 @@ impl Job {
             && self.fields_are_kept(dir, preamble, &text, &paths)?;
         let plan = self.plan().filter(|p| !p.hides_flags(&self.compile.shared));
         // A file that came or went meanwhile may have been seen by some of these steps only.
-        if self.inputs(&paths, preamble, &search, started)? != inputs {
+        if !inputs.headers.iter().all(Header::is_fresh) {
             return Err(io::Error::other("header changed during build"));
         }
         let user: HashSet<_> = deps::read(&dir.join("user.d")).unwrap_or_default().into_iter().collect();
@@ -178,7 +178,8 @@ impl Job {
         // Far too long to keep in memory.
         let said = fs::File::create(dir.join("field-warnings"))?;
         let mut dump = c.args(self.in_place_of_source(&probe)).stdout(Stdio::piped()).stderr(said).spawn()?;
-        let output = io::BufReader::new(dump.stdout.take().ok_or_else(|| io::Error::other("no output"))?);
+        let output =
+            io::BufReader::with_capacity(1 << 18, dump.stdout.take().ok_or_else(|| io::Error::other("no output"))?);
         let at_risk = fields::at_risk(output, &system_files(preprocessed));
         let finished = dump.wait()?.success();
         fs::write(list, at_risk?)?;

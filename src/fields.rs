@@ -7,6 +7,27 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead};
 
+const KINDS: &[&str] = &[
+    "AccessSpecDecl",
+    "CXXConstructorDecl",
+    "CXXConversionDecl",
+    "CXXDestructorDecl",
+    "CXXMethodDecl",
+    "CXXRecordDecl",
+    "CXXTryStmt",
+    "ClassTemplateDecl",
+    "ClassTemplatePartialSpecializationDecl",
+    "ClassTemplateSpecializationDecl",
+    "CompoundStmt",
+    "DefaultConstructor",
+    "Destructor",
+    "FieldDecl",
+    "FriendDecl",
+    "FunctionDecl",
+    "FunctionTemplateDecl",
+    "UnusedAttr",
+];
+
 #[derive(Default)]
 struct Class {
     name: String,
@@ -42,21 +63,37 @@ struct Tree {
 }
 
 /// One line for each field at risk: its name, and the functions its class still lacks, such as `A::f`. Takes clang's `-ast-dump`.
-pub fn at_risk(dump: impl BufRead, system_files: &HashSet<String>) -> io::Result<String> {
-    let mut tree = Tree::default();
-    for line in dump.split(b'\n') {
-        tree.read(&String::from_utf8_lossy(&line?), system_files);
+pub fn at_risk(mut dump: impl BufRead, system_files: &HashSet<String>) -> io::Result<String> {
+    let (mut tree, mut line) = (Tree::default(), Vec::new());
+    while dump.read_until(b'\n', &mut line)? > 0 {
+        tree.read(line.trim_ascii_end(), system_files);
+        line.clear();
     }
     tree.close(0);
     Ok(tree.lines().into_iter().collect())
 }
 
 impl Tree {
-    fn read(&mut self, line: &str, system_files: &HashSet<String>) {
-        let Some(start) = line.find(|c: char| c.is_ascii_alphabetic()) else { return };
+    /// A dump can have millions of lines, so those of no interest must cost next to nothing.
+    fn read(&mut self, line: &[u8], system_files: &HashSet<String>) {
+        let Some(start) = line.iter().position(u8::is_ascii_alphabetic) else { return };
         let (depth, node) = (start / 2, &line[start..]);
+        let kind = &node[..node.iter().position(|b| *b == b' ').unwrap_or(node.len())];
+        self.close(depth);
+        let names_a_file = node.iter().take_while(|b| **b != b'\'').any(|b| matches!(b, b'/' | b'.'));
+        let relevant =
+            KINDS.iter().any(|k| k.as_bytes() == kind) || (self.in_field.is_some() && kind.ends_with(b"Expr"));
+        if !names_a_file && !relevant {
+            return;
+        }
+        let node = &*String::from_utf8_lossy(node);
         let kind = node.split(' ').next().unwrap_or_default();
-        self.follow_file(node);
+        if names_a_file {
+            self.follow_file(node);
+        }
+        if !relevant {
+            return;
+        }
         if matches!(kind, "DefaultConstructor" | "Destructor") {
             if node.contains(" non_trivial") {
                 self.classes.entry(self.last_class.clone()).or_default().1 += 1;
@@ -72,7 +109,6 @@ impl Tree {
             self.last_class = (*name).to_owned();
             self.classes.entry(self.last_class.clone()).or_default().0 += 1;
         }
-        self.close(depth);
         if self.skipping.is_some() {
             return;
         }

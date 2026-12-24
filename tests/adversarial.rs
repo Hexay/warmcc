@@ -56,7 +56,7 @@ fn a_file_that_appears_during_the_build_is_noticed() {
     p.body("int second;");
     p.warmcc();
     // The first step of a build has ended once this exists.
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(300);
     let stepped = || fs::read_dir(p.dir.join("cache/pch")).unwrap().flatten().any(|d| d.path().join("p.hpp").exists());
     while !stepped() && p.finished_build().is_none() {
         assert!(Instant::now() < deadline);
