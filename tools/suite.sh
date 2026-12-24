@@ -40,6 +40,9 @@ with ThreadPoolExecutor(int(jobs)) as pool:
 EOF
 echo "prepared: $(cut -f1,3 "$out/log" | sort | uniq -c | sort -rn | head -5 | tr -s ' \t' ' ' | tr '\n' ';')"
 
+# The first build only teaches warmcc the template names: see "Template names" in docs/design.md.
+ninja -C "$out/build" -t clean > /dev/null
+ninja -C "$out/build" -j "$jobs" > "$out/learn-build.txt" 2>&1 || { tail -20 "$out/learn-build.txt"; exit 1; }
 ninja -C "$out/build" -t clean > /dev/null
 : > "$out/log"
 run warm

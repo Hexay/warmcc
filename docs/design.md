@@ -27,6 +27,11 @@ compiler that is a script, because it may take flags from places warmcc cannot s
 **When something breaks.** If a warm compile fails, the original command runs. If that one succeeds, the precompiled
 block was at fault and is not used again until a header changes.
 
+**Template names.** Clang puts some template expressions into symbol names as they were written: `is<T>` or
+`detail::is<T>`. If headers write the same one both ways, a precompiled header can change which is used, and another file
+may then fail to link. warmcc remembers these names from each normal compile. If a warm compile makes a new one, the
+normal compile runs too; if that spells it differently, the headers are not reused again until they change.
+
 ## Commands
 
 `warmcc --stats` shows how many compiles were warm, the time saved, and why the others were not. `warmcc --clear`
@@ -66,6 +71,8 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
   a header's absolute path. Quoted source lines have fewer colours.
 - A source that mentions a macro its headers mark with `#pragma clang deprecated` or `final` compiles normally. If only
   a header included later uses the macro, its warning is lost.
+- Headers that define ordinary functions, such as `-inl.h` files, are often refused: Clang emits those functions in
+  another order from a precompiled header.
 - If a build rewrites a header every time, even one only named in `__has_include`, files that depend on it never stay
   fast.
 

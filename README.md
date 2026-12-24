@@ -33,14 +33,21 @@ Time to recompile one file after a small edit, debug build:
 
 | Project | Speedup | Same code as plain Clang | Fast mode |
 |---|---|---|---|
-| Abseil | 2.8x | 60 of 60 files | 4.1x |
-| DuckDB | 1.8x | 58 of 58 files | 2.9x |
-| RocksDB | 1.8x | 43 of 43 files | 2.5x |
+| Abseil | 2.9x | 60 of 60 files | 3.8x |
+| spdlog | 2.0x | 56 of 56 files | |
+| Catch2 | 1.9x | 60 of 60 files | |
+| DuckDB | 1.9x | 59 of 59 files | 3.3x |
+| RocksDB | 1.7x | 46 of 46 files | 2.0x |
+| fmt | 1.3x | 29 of 29 files | |
+| simdjson | 1.3x | 49 of 49 files | |
+| nlohmann/json | 1.1x | 58 of 58 files | |
 
-All 359 of Abseil's tests pass when every file is built this way, in either mode.
+warmcc saves the time spent reading headers. Files that spend their time on their own templates, like the tests of the
+last three, gain little. Optimized builds also gain less: 2.4x on Abseil, 1.4x on DuckDB.
 
-60 files were tried per project. The other 19 (2 in DuckDB, 17 in RocksDB) had headers warmcc would not reuse, so they
-compiled at normal speed. Optimized builds gain less: 2.4x on Abseil, 1.4x on DuckDB.
+Up to 60 files were tried per project. Those not counted above had headers warmcc would not reuse, so they compiled at
+normal speed, or did not compile on their own. All 359 of Abseil's tests pass when every file is built from warm
+headers, in either mode.
 
 `warmcc --stats` shows what it did for your project, and why any files were not sped up.
 
@@ -54,6 +61,7 @@ warmcc is built to give up rather than guess:
 
 - Every header is checked on every compile. If one changed, the normal compile runs.
 - Each set of headers is compiled both ways and compared before it is used.
+- Template names that a normal compile has not shown yet are checked with one.
 - If anything fails or looks unusual, your original command runs.
 
 That comparison exists for a reason: Clang's own precompiled headers can
