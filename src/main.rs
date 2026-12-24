@@ -5,6 +5,7 @@ mod cache;
 mod check;
 mod deps;
 mod history;
+mod messages;
 mod pragmas;
 mod preamble;
 mod search;

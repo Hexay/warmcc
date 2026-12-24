@@ -1,6 +1,7 @@
 //! Precompiling a preamble and proving that using it changes nothing. See docs/design.md.
 
 use crate::cache::{Entry, Header, Kind};
+use crate::preamble::BYTE_ORDER_MARK;
 use crate::warm::{Job, find_compiler, instantiates_early, warm_flags};
 use crate::{args, deps, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
@@ -19,6 +20,10 @@ fn contains(text: &[u8], needle: &str) -> bool {
 
 fn if_ok(out: Output) -> Option<Output> {
     out.status.success().then_some(out)
+}
+
+fn readable(text: &[u8]) -> String {
+    pragmas::normalised(&String::from_utf8_lossy(text))
 }
 
 /// As C++ and as YAML.
@@ -70,13 +75,21 @@ impl Job {
             headers.push(Header { kind: if user.contains(&path) { Kind::User } else { Kind::System }, path, stamp });
         }
         let search = search::Search::ask(self.clang(), self.source_dir())?;
-        let shadows = search::shadows(headers.iter().map(|h| h.path.as_str()), &search.directories);
-        headers.extend(shadows.into_iter().map(|path| Header { path, stamp: None, kind: Kind::Unlisted }));
+        let mut consulted = search::Consulted::default();
+        consulted.scan(&readable(preamble), self.source_dir(), &search.directories);
+        for path in headers.iter().map(|h| Path::new(&h.path)) {
+            consulted.scan(&readable(&fs::read(path)?), path.parent().unwrap_or(Path::new("")), &search.directories);
+        }
+        consulted.absent.extend(search::shadows(headers.iter().map(|h| h.path.as_str()), &search.directories));
+        consulted.absent.extend(search.missing);
+        headers.extend(consulted.absent.into_iter().map(|path| Header { path, stamp: None, kind: Kind::Unlisted }));
+        let included: HashSet<_> = headers.iter().map(|h| h.path.clone()).collect();
+        consulted.present.retain(|p| !included.contains(p));
         // A new configuration file beside the compiler changes the directory.
         let beside = find_compiler(&self.compile.compiler).and_then(|c| Some(c.parent()?.to_str()?.to_owned()));
         let configured = search.config_files.iter().any(|f| !args::is_plain_config(Path::new(f)));
         let usable = usable && !configured;
-        for path in search.config_files.into_iter().chain(beside) {
+        for path in search.config_files.into_iter().chain(beside).chain(consulted.present) {
             let stamp = deps::stamp(Path::new(&path));
             headers.push(Header { path, stamp, kind: Kind::Unlisted });
         }
@@ -88,6 +101,7 @@ impl Job {
     fn precompile(&self, dir: &Path, preamble: &[u8]) -> io::Result<bool> {
         let source = self.compile.source.to_str().ok_or_else(|| io::Error::other("non-UTF-8 path"))?;
         let text = dir.join("p.hpp");
+        let preamble = preamble.strip_prefix(BYTE_ORDER_MARK).unwrap_or(preamble);
         fs::write(&text, [format!("#line 1 {}\n", quoted(source)).as_bytes(), preamble].concat())?;
         let name = self.compile.source.with_file_name(deps::PREAMBLE_NAME);
         let file = |here: &PathBuf| {
@@ -100,7 +114,7 @@ impl Job {
         let roots = files.join(", ");
         fs::write(&overlay, format!("{{\"version\": 0, \"use-external-names\": false, \"roots\": [{roots}]}}"))?;
         let mut c = self.clang();
-        c.args(self.forced_includes()).arg("-Qunused-arguments");
+        c.args(self.forced_includes()).args(["-Qunused-arguments", "-fcolor-diagnostics"]);
         c.args(instantiates_early().then_some("-fpch-instantiate-templates"));
         c.arg("-ivfsoverlay").arg(overlay);
         c.args(["-###", "-x", "c++-header", "-o"]).arg(dir.join("p.pch")).arg(&self.compile.source);
@@ -147,8 +161,7 @@ impl Job {
         let user: HashSet<_> = deps::read(&dir.join("user.d")).unwrap_or_default().into_iter().collect();
         let mut pushed = BTreeSet::new();
         for path in headers {
-            let text = fs::read(path)?;
-            let text = pragmas::normalised(&String::from_utf8_lossy(&text));
+            let text = readable(&fs::read(path)?);
             let matters = user.contains(path) || self.compile.shared.iter().any(|f| f.starts_with("-Werror"));
             if (matters && pragmas::marks_macros(&text)) || !pragmas::pushed_macros(&text, &mut pushed) {
                 return Ok(false);

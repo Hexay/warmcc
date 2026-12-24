@@ -58,19 +58,29 @@ pub fn name_of(path: &Path) -> Option<&str> {
 pub fn rewrite(depfile: &Path, pch_root: &Path, source: &Path, headers: &[String], phony: bool) -> io::Result<()> {
     let text = fs::read_to_string(depfile)?;
     let (target, words) = prerequisites(&text).ok_or_else(|| io::Error::other("unreadable depfile"))?;
-    let mut all = vec![name_of(source).ok_or_else(|| io::Error::other("non-UTF-8 path"))?.to_owned()];
-    all.extend(headers.iter().cloned());
+    let source = name_of(source).ok_or_else(|| io::Error::other("non-UTF-8 path"))?;
+    let words: Vec<_> = words.iter().map(|w| unescape(w)).collect();
+    let ours = |p: &String| {
+        let p = Path::new(p);
+        p.starts_with(pch_root) || p.file_name().is_some_and(|n| n == PREAMBLE_NAME)
+    };
+    // Clang puts files named by flags, such as sanitizer lists, before everything else.
+    let first = words.iter().position(ours).unwrap_or(0);
+    let mut all: Vec<_> = words[..first].iter().filter(|p| *p != source).cloned().collect();
+    let main_input = all.len();
+    all.push(source.to_owned());
+    let flagged: HashSet<_> = all.iter().cloned().collect();
+    all.extend(headers.iter().filter(|h| !flagged.contains(*h)).cloned());
     // Clang lists the preamble's own inputs too, but made absolute.
     let here = working_directories();
     let mut known: HashSet<_> = all.iter().map(|p| here[0].join(p)).collect();
-    let ours = |p: &Path| p.starts_with(pch_root) || p.file_name().is_some_and(|n| n == PREAMBLE_NAME);
-    for path in words.iter().map(|w| unescape(w)).filter(|p| !ours(Path::new(p))) {
+    for path in words.into_iter().filter(|p| !ours(p)) {
         let relative = here.iter().find_map(|d| Path::new(&path).strip_prefix(d).ok()).unwrap_or(Path::new(&path));
         if known.insert(here[0].join(relative)) {
             all.push(path);
         }
     }
-    fs::write(depfile, layout(target, &all, phony))
+    fs::write(depfile, layout(target, &all, phony.then_some(main_input)))
 }
 
 /// As the shell sees it, which is what clang uses, and with symlinks resolved.
@@ -81,7 +91,7 @@ pub fn working_directories() -> Vec<PathBuf> {
 }
 
 /// Wraps lines exactly where clang does.
-fn layout(target: &str, paths: &[String], phony: bool) -> String {
+fn layout(target: &str, paths: &[String], phony_except: Option<usize>) -> String {
     let escape = |p: &str| p.replace('$', "$$").replace(' ', "\\ ").replace('#', "\\#");
     let mut out = format!("{target}:");
     let mut column = out.lines().last().map_or(0, str::len);
@@ -94,8 +104,9 @@ fn layout(target: &str, paths: &[String], phony: bool) -> String {
         column += path.len() + 1;
     }
     out.push('\n');
-    if phony {
-        out.extend(paths.iter().skip(1).map(|p| format!("{}:\n", escape(p))));
+    if let Some(main_input) = phony_except {
+        let others = paths.iter().enumerate().filter(|(i, _)| *i != main_input);
+        out.extend(others.map(|(_, p)| format!("{}:\n", escape(p))));
     }
     out
 }

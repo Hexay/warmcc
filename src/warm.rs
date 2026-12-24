@@ -2,10 +2,10 @@
 
 use crate::args::Compile;
 use crate::cache::{Cache, Entry};
-use crate::deps;
+use crate::{deps, messages};
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -24,7 +24,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 4;
+const FORMAT: u32 = 5;
 
 const KEYED_ENV: &[&str] = &["CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "SDKROOT", "SOURCE_DATE_EPOCH"];
 
@@ -138,7 +138,8 @@ impl Job {
         let mut c = Command::new(&self.compile.compiler);
         // Ours go first: the original may end in `-- file`.
         c.args(warm_flags(dir, entry.preamble_len));
-        if io::stderr().is_terminal() && std::env::var_os("TERM").is_some_and(|t| t != "dumb") {
+        let coloured = messages::coloured(&self.compile.shared);
+        if coloured {
             c.arg("-fcolor-diagnostics");
         }
         let out = c.args(&self.compile.without_forced).output().map_err(|_| "compiler did not start")?;
@@ -153,11 +154,10 @@ impl Job {
             deps::rewrite(d, &cache.pch_root(), &self.compile.source, &headers, self.compile.phony_deps)
                 .map_err(|_| "dependency file not understood")?;
         }
-        let shown = io::stdout().write_all(&out.stdout).and_then(|()| io::stdout().flush()).and_then(|()| {
-            let mut err = io::stderr().lock();
-            err.write_all(&saved_warnings)?;
-            err.write_all(&out.stderr)
-        });
+        let shown = io::stdout()
+            .write_all(&out.stdout)
+            .and_then(|()| io::stdout().flush())
+            .and_then(|()| io::stderr().write_all(&messages::join(&saved_warnings, &out.stderr, coloured)));
         shown.map_err(|_| "output closed")
     }
 }

@@ -10,6 +10,8 @@ pub struct Search {
     /// In order, starting with the source's own.
     pub directories: Vec<PathBuf>,
     pub config_files: Vec<String>,
+    /// Named by a flag but left out by clang because they do not exist.
+    pub missing: Vec<String>,
 }
 
 impl Search {
@@ -29,7 +31,10 @@ impl Search {
         }
         let config_files =
             text.lines().filter_map(|l| l.strip_prefix("Configuration file: ")).map(str::to_owned).collect();
-        Ok(Self { directories: [vec![source_dir.to_owned()], found].concat(), config_files })
+        let missing =
+            text.lines().filter_map(|l| l.strip_prefix("ignoring nonexistent directory \"")?.strip_suffix('"'));
+        let missing = missing.map(str::to_owned).collect();
+        Ok(Self { directories: [vec![source_dir.to_owned()], found].concat(), config_files, missing })
     }
 }
 
@@ -41,18 +46,70 @@ pub fn shadows<'a>(headers: impl Iterator<Item = &'a str>, directories: &[PathBu
         for (i, dir) in directories.iter().enumerate() {
             let Ok(name) = header.strip_prefix(dir) else { continue };
             for earlier in &directories[..i] {
-                let candidate = earlier.join(name);
-                let missing = candidate.ancestors().take_while(|p| !p.exists()).last();
-                out.extend(missing.and_then(Path::to_str).map(str::to_owned));
+                out.extend(missing_part(&earlier.join(name)));
             }
         }
     }
     out
 }
 
+/// The outermost part of a path that does not exist.
+fn missing_part(path: &Path) -> Option<String> {
+    let missing = path.ancestors().take_while(|p| !p.as_os_str().is_empty() && !p.exists()).last();
+    missing.and_then(Path::to_str).map(str::to_owned)
+}
+
+/// Files that decide what the directives in one header mean, although the header may not include them: `absent` ones
+/// must stay so, and `present` ones only answer `__has_include`.
+#[derive(Default)]
+pub struct Consulted {
+    pub absent: BTreeSet<String>,
+    pub present: BTreeSet<String>,
+}
+
+impl Consulted {
+    /// Takes `pragmas::normalised` text and the directory of the file it came from.
+    pub fn scan(&mut self, text: &str, beside: &Path, directories: &[PathBuf]) {
+        // Clang looks beside the including file first, and only then along the search path.
+        for rest in text.split("include").skip(1) {
+            if let Some((name, true)) = header_name(rest.strip_prefix("_next").unwrap_or(rest).trim_start()) {
+                self.absent.extend(missing_part(&beside.join(name)));
+            }
+        }
+        for rest in text.split("__has_include").skip(1) {
+            let rest = rest.strip_prefix("_next").unwrap_or(rest).trim_start_matches([' ', '(']);
+            let Some((name, quoted)) = header_name(rest) else { continue };
+            for dir in quoted.then_some(beside).into_iter().chain(directories.iter().map(PathBuf::as_path)) {
+                let path = dir.join(name);
+                match missing_part(&path) {
+                    Some(missing) => drop(self.absent.insert(missing)),
+                    None => self.present.extend(path.to_str().map(str::to_owned)),
+                }
+            }
+        }
+    }
+}
+
+/// The name in `"name"` or `<name>`, and whether it was quoted.
+fn header_name(text: &str) -> Option<(&str, bool)> {
+    let (rest, close) = text.strip_prefix('"').map(|r| (r, '"')).or(text.strip_prefix('<').map(|r| (r, '>')))?;
+    let name = &rest[..rest.find([close, '\n'])?];
+    (!name.is_empty() && rest[name.len()..].starts_with(close)).then_some((name, close == '"'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_files_that_directives_ask_about() {
+        let mut found = Consulted::default();
+        let text =
+            "#include \"no.h\"\n#include <angled.h>\n#if __has_include(<Cargo.toml>) || __has_include (\"x/y.h\")\n";
+        found.scan(text, Path::new("src"), &[PathBuf::from("."), PathBuf::from("gone")]);
+        assert_eq!(found.absent.into_iter().collect::<Vec<_>>(), ["./x", "gone", "src/no.h", "src/x"]);
+        assert_eq!(found.present.into_iter().collect::<Vec<_>>(), ["./Cargo.toml"]);
+    }
 
     #[test]
     fn lists_only_earlier_missing_places() {

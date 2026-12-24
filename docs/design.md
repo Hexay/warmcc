@@ -59,17 +59,12 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 - With `-g`, headers beside the source can be listed under another directory entry. Clang builds that record their
   command line, such as Debian's Clang 18, record warmcc's extra arguments too.
 - Compiler-made names of file-local lambdas can be numbered differently.
-- Warnings from headers come first and are counted on a line of their own ("1 warning generated").
-- Clang can repeat an "In file included from" line that it would otherwise leave out, notes can show a header's
-  absolute path, and header warnings are not coloured.
-- With `-fsanitize`, the dependency file can list the sanitizer's own files in another place.
+- Clang can repeat an "In file included from" line that it would otherwise leave out, and notes can show
+  a header's absolute path.
 - `#pragma clang deprecated` and `final` on macros in system headers do not warn, unless `-Werror` is used.
-- A new file that turns a failed `__has_include` into a successful one is not noticed.
-- A new header that shadows an existing one is noticed in the include search path and beside the source file, but not
-  beside another header.
+- A new file that a header looks for under a name made by a macro, as in `__has_include(NAME)`, is not noticed.
 - A Clang configuration file is noticed when it changes or appears beside the compiler, but not when it first appears
   in a system or home directory. Compiler wrappers that are programs, not scripts, may hide flags in the same way.
-- Files that start with a byte order mark always compile normally.
 
 ## Prior art
 

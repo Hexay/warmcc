@@ -75,10 +75,8 @@ fn a_comment_that_swallows_the_next_line_does_so_in_both() {
 fn header_warnings_read_the_same() {
     let p = Project::new("wording", &["-Wall"], &format!("{HEADER}inline int w() {{ int unused; return 0; }}\n"));
     p.warm_up();
-    p.body("int g;");
-    let warm = p.warmcc();
-    assert_eq!(warm.0, "warm");
-    assert_eq!(warm.2.stderr, p.command(None, "p.o").stderr);
+    p.assert_warm_and_same("int g;");
+    p.assert_warm_and_same("int h() { int also_unused; return 0; }");
 }
 
 #[test]
@@ -86,7 +84,7 @@ fn depfiles_are_identical() {
     let deps: [&[&str]; 6] =
         [&["-MD"], &["-MMD"], &["-MD", "-MP"], &["-MMD", "-MP"], &["-MD", "-MMD"], &["-MMD", "-MD"]];
     for (i, flags) in deps.into_iter().enumerate() {
-        let mut p = Project::new(&format!("deps{i}"), &["-Igen dir"], HEADER);
+        let mut p = Project::new(&format!("deps{i}"), &["-Igen dir", "-fsanitize=address"], HEADER);
         p.deps = flags;
         p.write("gen dir/only in body.h", "");
         p.warm_up();
@@ -151,4 +149,36 @@ fn errors_from_macros_deprecated_by_system_headers_are_kept() {
     p.write("sys/s.h", "#define OLD 1\n#pragma clang deprecated(OLD)\n");
     p.includes = "#include <s.h>";
     p.warm_up_expecting("refused at #include <s.h>");
+}
+
+#[test]
+fn a_byte_order_mark_is_no_obstacle() {
+    let mut p = Project::new("bom", &[], HEADER);
+    p.includes = "\u{feff}#include \"h.h\"\n#include <vector>";
+    p.warm_up();
+    p.assert_warm_and_same("int g() { return f() + __LINE__; }");
+}
+
+#[test]
+fn a_new_file_that_changes_what_a_header_finds_is_noticed() {
+    let asks =
+        "#if __has_include(\"opt.h\")\ninline int v() { return 1; }\n#else\ninline int v() { return 2; }\n#endif\n";
+    let includes = "#pragma once\n#include \"v.h\"\n";
+    let v = "inline int v() { return 2; }\n";
+    let new_v = "inline int v() { return 1; }\n";
+    for (name, header, new_file, text) in [
+        ("has-include", asks, "sub dir/opt.h", ""),
+        ("beside-header", includes, "lib/v.h", new_v),
+        ("new-directory", "#include <v.h>\n", "later/v.h", new_v),
+    ] {
+        let mut p = Project::new(name, &["-Ilater", "-Ilib", "-Iinc"], "");
+        p.includes = "#include <x.h>";
+        p.write("lib/x.h", header);
+        p.write("inc/v.h", v);
+        p.warm_up();
+        p.assert_warm_and_same("int g() { return v(); }");
+        p.write(new_file, text);
+        assert_eq!(p.warmcc().1, "cold, warming", "{name}");
+        p.assert_same_object();
+    }
 }

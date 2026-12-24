@@ -1,9 +1,12 @@
 //! Finds the leading block of preprocessor directives that can be precompiled on its own.
 
+pub const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+
 /// Lengths in bytes of the directive-only prefixes that contain an `#include`, end at a line start and leave no
 /// conditional open: one per `#include` or `#endif`, shortest first. Empty if there is nothing worth precompiling.
 pub fn scan(src: &[u8]) -> Vec<usize> {
-    let (mut pos, mut depth, mut included, mut cuts) = (0, 0usize, false, Vec::new());
+    let start = if src.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len() } else { 0 };
+    let (mut pos, mut depth, mut included, mut cuts) = (start, 0usize, false, Vec::new());
     while let Some(start) = skip_blank(src, pos) {
         let blank_from = pos;
         pos = start;
