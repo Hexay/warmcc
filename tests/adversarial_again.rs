@@ -104,6 +104,14 @@ fn ubsan_reports_the_original_header_name() {
 }
 
 #[test]
+fn only_the_annotate_attribute_is_refused() {
+    // The standard library on macOS has functions with such names.
+    project("annotate-name", &[], "inline int __annotate_new(int n) { return n; }\n").warm_up();
+    let header = "inline int f() __attribute__((annotate(\"x\")));\ninline int f() { return 1; }\n";
+    project("annotate", &[], header).warm_up_expecting("refused at #include \"h.h\"");
+}
+
+#[test]
 fn a_deprecated_macro_inside_another_still_warns() {
     let p = project("deprecated", &["-Werror"], "#define OLD 1\n#pragma clang deprecated(OLD)\n#define USES OLD\n");
     p.warm_up();

@@ -4,7 +4,7 @@ use crate::cache::{Entry, Header, Kind};
 use crate::paths::{Paths, system_files};
 use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
-use crate::text::normalised;
+use crate::text::{is_word, normalised};
 use crate::warm::{Job, instantiates_early, warm_flags};
 use crate::{args, child, deps, fields, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
@@ -106,7 +106,7 @@ impl Job {
         // Clang applies only one mapping to a name, so ours would replace the user's.
         let mapped = |f: &String| f.starts_with("-fmacro-prefix-map") || f.starts_with("-ffile-prefix-map");
         // An attribute that puts the header name where neither a mapping nor `Paths::remain_in` reaches.
-        let annotated = preprocessed.contains("annotate");
+        let annotated = preprocessed.split(|c| !is_word(c)).any(|w| matches!(w, "annotate" | "__annotate__"));
         Ok(paths.is_empty() || !(annotated || self.compile.shared.iter().any(mapped)))
     }
 
