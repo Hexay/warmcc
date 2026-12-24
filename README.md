@@ -33,7 +33,7 @@ Time to recompile one file after a small edit, debug build:
 
 | Project | Speedup | Same code as plain Clang | Fast mode |
 |---|---|---|---|
-| Abseil | 2.9x | 60 of 60 files | 4.1x |
+| Abseil | 2.8x | 60 of 60 files | 4.1x |
 | DuckDB | 1.8x | 58 of 58 files | 2.9x |
 | RocksDB | 1.8x | 43 of 43 files | 2.5x |
 
