@@ -242,10 +242,10 @@ fn template_names_are_spelled_as_in_a_normal_compile() {
         template <bool, class T> struct on {}; template <class T> struct on<true, T> { using type = T; };\n\
         template <bool B, class T> using on_t = typename on<B, T>::type;\n\
         template <class T> struct is { static constexpr bool value = true; };\n\
-        template <class T, on_t<is<T>::value, int> = 0> int one(const T&) { return 1; } }\n\
+        template <class T> on_t<is<T>::value, int> one(const T&) { return 1; } }\n\
         template <class U> struct box {\n\
-        template <class T, detail::on_t<detail::is<T>::value, int> = 0>\n\
-        friend bool operator==(const box&, T) { return true; } }; }\n";
+        template <class T> friend detail::on_t<detail::is<T>::value, int>\n\
+        operator==(const box&, T) { return 1; } }; }\n";
     let p = Project::new("names", &[], header);
     p.warm_up();
     p.assert_warm_and_same("int f() { return 1; }");
