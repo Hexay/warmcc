@@ -274,3 +274,21 @@ fn every_warning_is_kept() {
     p.body("int a;");
     assert_eq!(p.warmcc().1, "no usable preamble");
 }
+
+#[test]
+fn header_names_inside_templates_are_kept() {
+    let mut p = Project::new("header-names", &["-Iinc", "-I."], "#include \"./deep/d.h\"\n");
+    p.includes = "#include \"h.h\"\n#include <r.h>\n#include <inc/s.h>";
+    let header = |name: &str| {
+        format!(
+            "template <class T> const char* {name}(T) {{ return __builtin_FILE(); }}\n\
+             template <class T> int bad_{name}(T t) {{ int unused_{name} = t; return 1; }}\n"
+        )
+    };
+    p.write("sub dir/deep/d.h", &header("d"));
+    p.write("inc/r.h", &header("r"));
+    p.write("inc/s.h", &header("s"));
+    p.flags.push("-Wall");
+    p.warm_up();
+    p.assert_warm_and_same("const char* g[] = {d(1), r(1), s(1), __FILE__}; int i = bad_d(1) + bad_r(1) + bad_s(1);");
+}

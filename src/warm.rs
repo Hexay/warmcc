@@ -2,6 +2,7 @@
 
 use crate::args::Compile;
 use crate::cache::{Cache, Entry};
+use crate::paths::Paths;
 use crate::{deps, messages, names};
 use std::ffi::OsString;
 use std::fs;
@@ -24,7 +25,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 9;
+const FORMAT: u32 = 10;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -45,10 +46,11 @@ pub fn instantiates_early() -> bool {
     std::env::var_os("WARMCC_FAST").is_some()
 }
 
-pub fn warm_flags(dir: &Path, len: usize) -> [OsString; 6] {
+pub fn warm_flags(dir: &Path, len: usize) -> io::Result<Vec<OsString>> {
     let skip = format!("-preamble-bytes={len},1").into();
     let [pch, overlay] = ["p.pch", "overlay.yaml"].map(|f| dir.join(f).into());
-    ["-include-pch".into(), pch, "-Xclang".into(), skip, "-ivfsoverlay".into(), overlay]
+    let flags = ["-include-pch".into(), pch, "-Xclang".into(), skip, "-ivfsoverlay".into(), overlay];
+    Ok(flags.into_iter().chain(Paths::load(dir)?.flags()).collect())
 }
 
 pub fn find_compiler(name: &Path) -> Option<PathBuf> {
@@ -159,7 +161,8 @@ impl Job {
         }
         let mut c = Command::new(&self.compile.compiler);
         // Ours go first: the original may end in `-- file`.
-        c.args(warm_flags(dir, entry.preamble_len));
+        c.args(warm_flags(dir, entry.preamble_len).map_err(|_| "cache cleared")?);
+        let paths = Paths::load(dir).map_err(|_| "cache cleared")?;
         let coloured = messages::coloured(&self.compile.shared);
         if coloured {
             c.arg("-fcolor-diagnostics");
@@ -180,10 +183,9 @@ impl Job {
             deps::rewrite(d, &cache.pch_root(), &self.compile.source, &headers, self.compile.phony_deps)
                 .map_err(|_| "dependency file not understood")?;
         }
-        let shown = io::stdout()
-            .write_all(&out.stdout)
-            .and_then(|()| io::stdout().flush())
-            .and_then(|()| io::stderr().write_all(&messages::join(&saved_warnings, &out.stderr, coloured)));
+        let shown = io::stdout().write_all(&out.stdout).and_then(|()| io::stdout().flush()).and_then(|()| {
+            io::stderr().write_all(&messages::join(&saved_warnings, &paths.restore(out.stderr), coloured))
+        });
         shown.map_err(|_| "output closed")
     }
 }

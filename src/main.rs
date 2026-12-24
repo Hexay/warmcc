@@ -7,6 +7,7 @@ mod deps;
 mod history;
 mod messages;
 mod names;
+mod paths;
 mod plan;
 mod pragmas;
 mod preamble;

@@ -1,6 +1,7 @@
 //! Precompiling a preamble and proving that using it changes nothing. See docs/design.md.
 
 use crate::cache::{ANY, Entry, FOLDER, Header, Kind};
+use crate::paths::Paths;
 use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::normalised;
@@ -39,6 +40,7 @@ impl Job {
         paths.retain(|p| Some(p.as_str()) != source);
         let usable = !contains(&text.stdout, TIME_MARK)
             && pragmas::unsafe_one(&String::from_utf8_lossy(&text.stdout)).is_none()
+            && self.names_can_be_kept(dir, &String::from_utf8_lossy(&text.stdout))?
             && self.precompile(dir, preamble)?
             && self.behaves_the_same(dir, len)?
             && self.macros_are_kept(dir, preamble, &paths)?;
@@ -107,6 +109,15 @@ impl Job {
         Ok(out.status.success() && !moved)
     }
 
+    /// Saves the header names that a PCH changes. False if the original ones cannot be put back.
+    fn names_can_be_kept(&self, dir: &Path, preprocessed: &str) -> io::Result<bool> {
+        let Some(paths) = Paths::changed(preprocessed, &deps::working_directories()) else { return Ok(false) };
+        paths.save(dir)?;
+        // Clang applies only one mapping to a name, so ours would replace the user's.
+        let mapped = |f: &String| f.starts_with("-fmacro-prefix-map") || f.starts_with("-ffile-prefix-map");
+        Ok(paths.is_empty() || !self.compile.shared.iter().any(mapped))
+    }
+
     /// The text after preprocessing, with a mark wherever the date or time is used. Leaves every header in `p.d`.
     fn preprocess(&self, dir: &Path, text: &[u8]) -> io::Result<Option<Output>> {
         let probe = dir.join("probe.cc");
@@ -128,7 +139,7 @@ impl Job {
         };
         let mut cold = self.clang();
         cold.args(self.forced_includes()).args(["-MMD", "-MT", "x", "-MF"]).arg(dir.join("user.d"));
-        let warm = run(self.clang().args(warm_flags(dir, len)))?;
+        let warm = run(self.clang().args(warm_flags(dir, len)?))?;
         let (Some(cold), Some(warm)) = (run(&mut cold)?, warm) else { return Ok(false) };
         let starts_nothing = !contains(&warm.stdout, "@llvm.global_ctors") && !contains(&warm.stdout, "@__tls_init");
         Ok(warm.stdout == cold.stdout || (instantiates_early() && starts_nothing))

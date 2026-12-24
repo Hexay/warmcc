@@ -1,0 +1,111 @@
+//! Header names that a precompiled header changes.
+//!
+//! Clang stores `inc/./a.h` as `/project/inc/a.h`. That shows in messages, and in what `__builtin_FILE()` gives inside
+//! a template, which `assert` and `std::source_location` use. Both are put back to the name clang first used.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+const FILE: &str = "paths";
+
+/// From the stored name to the original.
+pub struct Paths(BTreeMap<String, String>);
+
+impl Paths {
+    /// Reads the names from the line markers in preprocessed text. `None` if one cannot be put back.
+    pub fn changed(preprocessed: &str, directories: &[PathBuf]) -> Option<Self> {
+        let mut out = BTreeMap::new();
+        for name in preprocessed.lines().filter_map(marked_name).filter(|n| !n.starts_with('<')) {
+            for stored in directories.iter().map(|d| stored_name(&d.join(&name))) {
+                if stored.contains(['=', '\t', '\u{fffd}']) || name.contains('\t') {
+                    return None;
+                }
+                // The same file under two names: clang keeps only one.
+                if out.insert(stored, name.clone()).is_some_and(|other| other != name) {
+                    return None;
+                }
+            }
+        }
+        out.retain(|stored, name| stored != name);
+        Some(Self(out))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        let lines = self.0.iter().map(|(stored, name)| format!("{stored}\t{name}\n"));
+        fs::write(dir.join(FILE), lines.collect::<String>())
+    }
+
+    pub fn load(dir: &Path) -> io::Result<Self> {
+        let text = fs::read_to_string(dir.join(FILE))?;
+        Ok(Self(text.lines().filter_map(|l| l.split_once('\t')).map(|(s, n)| (s.into(), n.into())).collect()))
+    }
+
+    /// Makes clang use the original names in the program.
+    pub fn flags(&self) -> Vec<OsString> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        let map = |(stored, name): (&String, &String)| format!("-fmacro-prefix-map={stored}={name}").into();
+        // A mapping also turns this on, which would remove every `./` again.
+        std::iter::once("-fno-file-reproducible".into()).chain(self.0.iter().map(map)).collect()
+    }
+
+    /// Puts the original names back into clang's messages, where a line number follows each.
+    pub fn restore(&self, messages: Vec<u8>) -> Vec<u8> {
+        let Ok(mut text) = String::from_utf8(messages.clone()) else { return messages };
+        for (stored, name) in self.0.iter().filter(|(s, _)| messages.windows(s.len()).any(|w| w == s.as_bytes())) {
+            text = text.replace(&format!("{stored}:"), &format!("{name}:"));
+        }
+        text.into_bytes()
+    }
+}
+
+/// The file in `# 12 "a.h" 1`.
+fn marked_name(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("# ")?.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(" \"")?;
+    let (mut name, mut chars) = (String::new(), rest.chars());
+    loop {
+        match chars.next()? {
+            '"' => return Some(name),
+            '\\' => name.push(chars.next()?),
+            c => name.push(c),
+        }
+    }
+}
+
+/// Without `.` parts, as clang does it: `..` stays. `Path::components` drops them everywhere but at the start.
+fn stored_name(absolute: &Path) -> String {
+    absolute.components().collect::<PathBuf>().to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn changed(text: &str) -> Option<Vec<(String, String)>> {
+        Paths::changed(text, &["/p".into()]).map(|p| p.0.into_iter().collect())
+    }
+
+    #[test]
+    fn lists_only_the_names_that_change() {
+        let text =
+            "# 1 \"<built-in>\" 1\n# 1 \"/usr/a.h\" 1 3\n# 1 \"inc/../b.h\" 1\n# 7 \"/q/./c \\\"d.h\" 2\nint x;\n";
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(changed(text).unwrap(), [pair("/p/inc/../b.h", "inc/../b.h"), pair("/q/c \"d.h", "/q/./c \"d.h")]);
+        assert!(changed("# 1 \"./a.h\" 1\n# 1 \"a.h\" 1\n").is_none());
+    }
+
+    #[test]
+    fn restores_names_in_messages() {
+        let paths = Paths::changed("# 1 \"inc/a.h\" 1\n", &["/p".into()]).unwrap();
+        let text = b"In file included from b.cc:1:\n/p/inc/a.h:3:1: note: x\n/p/inc/a.hpp:3:1: y\n".to_vec();
+        let want = "In file included from b.cc:1:\ninc/a.h:3:1: note: x\n/p/inc/a.hpp:3:1: y\n";
+        assert_eq!(String::from_utf8(paths.restore(text)).unwrap(), want);
+    }
+}

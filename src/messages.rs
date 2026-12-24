@@ -18,6 +18,8 @@ pub fn coloured(flags: &[String]) -> bool {
 pub fn join(saved: &[u8], fresh: &[u8], coloured: bool) -> Vec<u8> {
     let saved = if coloured { saved.to_vec() } else { without_colour(saved) };
     let ((saved, a), (fresh, b)) = (split_count(&saved), split_count(fresh));
+    let (len, repeated) = about_the_command(saved);
+    let (fresh, b) = fresh.strip_prefix(&saved[..len]).map_or((fresh, b), |rest| (rest, b.saturating_sub(repeated)));
     let mut out = [saved, fresh].concat();
     match a + b {
         0 => {}
@@ -25,6 +27,13 @@ pub fn join(saved: &[u8], fresh: &[u8], coloured: bool) -> Vec<u8> {
         n => out.extend(format!("{n} warnings generated.\n").bytes()),
     }
     out
+}
+
+/// Length and number of the first lines that warn about no file, such as `-Wpoison-system-directories`. Every compile
+/// with the same flags prints them.
+fn about_the_command(text: &[u8]) -> (usize, u32) {
+    let lines = text.split_inclusive(|b| *b == b'\n').take_while(|l| without_colour(l).starts_with(b"warning: "));
+    lines.fold((0, 0), |(len, n), line| (len + line.len(), n + 1))
 }
 
 /// Separates clang's closing "2 warnings generated."
@@ -67,6 +76,15 @@ mod tests {
         let twice = join(b"a\n\x1b[0m1 warning generated.\n", b"b\n\x1b[0m1 warning generated.\n", true);
         assert_eq!(twice, b"a\n\x1b[0mb\n\x1b[0m2 warnings generated.\n");
         assert_eq!(join(b"", b"note\n", false), b"note\n");
+    }
+
+    #[test]
+    fn shows_warnings_about_the_command_once() {
+        let (command, count) = ("warning: bad directory\n", "1 warning generated.\n");
+        let fresh = format!("{command}a.cc:1: x\n2 warnings generated.\n");
+        assert_eq!(join(format!("{command}{count}").as_bytes(), fresh.as_bytes(), false), fresh.as_bytes());
+        let saved = format!("{command}h.h:1: y\n2 warnings generated.\n");
+        assert_eq!(join(saved.as_bytes(), format!("{command}{count}").as_bytes(), false), saved.as_bytes());
     }
 
     #[test]
