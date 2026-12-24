@@ -36,6 +36,26 @@ fn about_the_command(text: &[u8]) -> (usize, u32) {
     lines.fold((0, 0), |(len, n), line| (len + line.len(), n + 1))
 }
 
+/// Clang says that the first line of `source` includes the preamble. Drops that line wherever the next one is about
+/// `source` too.
+pub fn without_preamble(text: &[u8], source: &str) -> Vec<u8> {
+    const FROM: &str = "In file included from ";
+    let lines: Vec<_> = text.split_inclusive(|b| *b == b'\n').collect();
+    let extra = format!("{FROM}{source}:1:");
+    let names_source = |line: &[u8]| {
+        let line = without_colour(line);
+        line.strip_prefix(FROM.as_bytes()).unwrap_or(&line).starts_with(format!("{source}:").as_bytes())
+    };
+    let mut out = Vec::with_capacity(text.len());
+    for (i, line) in lines.iter().enumerate() {
+        let codes = line.windows(FROM.len()).position(|w| w == FROM.as_bytes()).unwrap_or(0);
+        let is_extra = without_colour(line).trim_ascii_end() == extra.as_bytes();
+        let keep = if is_extra && lines.get(i + 1).is_some_and(|l| names_source(l)) { codes } else { line.len() };
+        out.extend(&line[..keep]);
+    }
+    out
+}
+
 /// Separates clang's closing "2 warnings generated."
 fn split_count(text: &[u8]) -> (&[u8], u32) {
     let body = text.strip_suffix(b"\n").unwrap_or(text);
@@ -76,6 +96,16 @@ mod tests {
         let twice = join(b"a\n\x1b[0m1 warning generated.\n", b"b\n\x1b[0m1 warning generated.\n", true);
         assert_eq!(twice, b"a\n\x1b[0mb\n\x1b[0m2 warnings generated.\n");
         assert_eq!(join(b"", b"note\n", false), b"note\n");
+    }
+
+    #[test]
+    fn hides_the_preamble() {
+        let from = |s: &str| format!("In file included from {s}:\n");
+        let text = [from("a.cc:1"), from("a.cc:5"), "h.h:1: x\n".into(), from("a.cc:1"), "h.h:2: y\n".into()].concat();
+        let want = [from("a.cc:5"), "h.h:1: x\n".into(), from("a.cc:1"), "h.h:2: y\n".into()].concat();
+        assert_eq!(without_preamble(text.as_bytes(), "a.cc"), want.as_bytes());
+        let coloured = format!("\x1b[0m{}{}", from("a.cc:1"), "\x1b[1ma.cc:3:1: \x1b[0mz\n");
+        assert_eq!(without_preamble(coloured.as_bytes(), "a.cc"), b"\x1b[0m\x1b[1ma.cc:3:1: \x1b[0mz\n");
     }
 
     #[test]

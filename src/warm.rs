@@ -183,9 +183,11 @@ impl Job {
             deps::rewrite(d, &cache.pch_root(), &self.compile.source, &headers, self.compile.phony_deps)
                 .map_err(|_| "dependency file not understood")?;
         }
-        let shown = io::stdout().write_all(&out.stdout).and_then(|()| io::stdout().flush()).and_then(|()| {
-            io::stderr().write_all(&messages::join(&saved_warnings, &paths.restore(out.stderr), coloured))
-        });
+        let fresh = messages::without_preamble(&paths.restore(out.stderr), &self.compile.source.to_string_lossy());
+        let shown = io::stdout()
+            .write_all(&out.stdout)
+            .and_then(|()| io::stdout().flush())
+            .and_then(|()| io::stderr().write_all(&messages::join(&saved_warnings, &fresh, coloured)));
         shown.map_err(|_| "output closed")
     }
 }
