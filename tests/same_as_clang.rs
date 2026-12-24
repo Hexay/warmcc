@@ -33,7 +33,6 @@ fn pragmas_that_reach_past_the_header_are_refused() {
     let cases = [
         ("extname", "#pragma redefine_extname foo bar\n"),
         ("push-macro", "#define X 1\n#pragma push_macro(\"X\")\n#undef X\n#define X 2\n"),
-        ("final", "#define X 1\n#pragma clang final(X)\n"),
         ("eval", "#pragma clang fp eval_method(double)\n"),
         ("pushed-by-macro", "#define DO(x) _Pragma(#x)\n#define SAVE(n) DO(push_macro(#n))\n#define X 1\nSAVE(X)\n"),
         ("pack", "#pragma pack(push, 1)\n"),
@@ -148,7 +147,11 @@ fn macros_deprecated_by_system_headers_still_warn() {
     let mut p = Project::new("system-marks", &["-isystem", "sys"], "");
     p.write("sys/s.h", "#define OLD 1\n#pragma clang deprecated(OLD)\n");
     p.includes = "#include <s.h>";
-    p.warm_up_expecting("refused at #include <s.h>");
+    p.warm_up();
+    p.assert_warm_and_same("int g() { return 1; }");
+    p.body("int g() { return OLD; }");
+    let (what, _, out) = p.warmcc();
+    assert_eq!((what.as_str(), out.stderr), ("plain", p.command(None, "p.o").stderr));
 }
 
 #[test]

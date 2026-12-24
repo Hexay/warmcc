@@ -61,6 +61,8 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 - Compiler-made names of file-local lambdas can be numbered differently.
 - Clang can repeat an "In file included from" line that it would otherwise leave out, and notes can show
   a header's absolute path. Quoted source lines have fewer colours.
+- A source that mentions a macro its headers mark with `#pragma clang deprecated` or `final` compiles normally. If only
+  a header included later uses the macro, its warning is lost.
 - If a build rewrites a header every time, even one only named in `__has_include`, files that depend on it never stay
   fast.
 - A new file that a header looks for under a name made by a macro, as in `__has_include(NAME)`, is not noticed.

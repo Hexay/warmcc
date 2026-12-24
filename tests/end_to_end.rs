@@ -126,7 +126,8 @@ fn a_full_cache_drops_the_oldest_preamble() {
 
 #[test]
 fn common_build_system_flags_stay_warm() {
-    let cases: [(&str, &[&'static str]); 6] = [
+    let cases: [(&str, &[&'static str]); 7] = [
+        ("strict", &["-O0", "-Wall", "-Wextra", "-Werror"]),
         ("modmap", &["-std=c++20", "@a.o.modmap"]),
         ("forced", &["-O0", "-include", "config.h"]),
         ("language", &["-O0", "-x", "c++"]),

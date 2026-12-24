@@ -158,15 +158,17 @@ impl Job {
         Ok(warm.stdout == cold.stdout || (instantiates_early() && starts_nothing))
     }
 
-    /// Looks for the macro pragmas that neither preprocessed text nor a PCH shows.
+    /// Looks for the macro pragmas that neither preprocessed text nor a PCH shows. Leaves the macros that clang warns
+    /// about when they are used in `marked`.
     fn macros_are_kept(&self, dir: &Path, preamble: &[u8], headers: &[String]) -> io::Result<bool> {
-        let mut pushed = BTreeSet::new();
+        let (mut pushed, mut marked) = (BTreeSet::new(), BTreeSet::new());
         for path in headers {
             let text = normalised(&fs::read(path)?);
-            if pragmas::marks_macros(&text) || !pragmas::pushed_macros(&text, &mut pushed) {
+            if !pragmas::marked_macros(&text, &mut marked) || !pragmas::pushed_macros(&text, &mut pushed) {
                 return Ok(false);
             }
         }
+        fs::write(dir.join("marked"), marked.into_iter().collect::<Vec<_>>().join("\n"))?;
         if pushed.is_empty() {
             return Ok(true);
         }

@@ -66,11 +66,20 @@ pub fn pushed_macros(header: &str, names: &mut BTreeSet<String>) -> bool {
     })
 }
 
-/// True if a header marks macros in a way that later uses are warned about, which a precompiled header forgets.
-/// Takes `text::normalised` text.
-pub fn marks_macros(header: &str) -> bool {
-    let marks = |rest: &str| ["deprecated", "final", "restrict_expansion"].iter().any(|m| rest.starts_with(m));
-    header.contains("pragma") && header.split("clang ").skip(1).any(marks)
+/// Collects the macros a header marks so that later uses are warned about, which a precompiled header forgets. False if
+/// a name cannot be read. Takes `text::normalised` text.
+pub fn marked_macros(header: &str, names: &mut BTreeSet<String>) -> bool {
+    let pragmas =
+        header.lines().filter_map(|l| l.split_once("ragma")).flat_map(|(_, rest)| rest.split("clang ").skip(1));
+    let marks = |rest: &str| {
+        ["deprecated", "final", "restrict_expansion"].iter().find_map(|m| Some(rest.strip_prefix(m)?.to_owned()))
+    };
+    pragmas.filter_map(marks).all(|rest| {
+        let name = rest.trim_start_matches([' ', '(']);
+        let len = name.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+        names.insert(name[..len].to_owned());
+        len > 0 && name[len..].trim_start().starts_with([')', ','])
+    })
 }
 
 #[cfg(test)]
@@ -110,9 +119,15 @@ mod tests {
             assert!(!pushed_macros(unreadable, &mut BTreeSet::new()), "{unreadable}");
         }
         assert_eq!(names.into_iter().collect::<Vec<_>>(), ["A", "B"]);
-        assert!(
-            marks_macros(&normalised(b"#pragma clang \\\n\tfinal(X)\n"))
-                && !marks_macros("#pragma clang diagnostic push\n")
-        );
+    }
+
+    #[test]
+    fn finds_marked_macros() {
+        let mut names = BTreeSet::new();
+        let text =
+            normalised(b"#pragma clang \\\n\tfinal(A)\n# pragma clang deprecated (B, \"no\")\n// clang final x\n");
+        assert!(marked_macros(&text, &mut names));
+        assert_eq!(names.into_iter().collect::<Vec<_>>(), ["A", "B"]);
+        assert!(!marked_macros("_Pragma(STR(clang deprecated(#x)))", &mut BTreeSet::new()));
     }
 }

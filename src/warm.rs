@@ -24,7 +24,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 6;
+const FORMAT: u32 = 7;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -146,6 +146,11 @@ impl Job {
     pub fn compile_warm(&self, cache: &Cache, entry: &Entry, dir: &Path) -> Result<(), &'static str> {
         // Read first: another process may clear the cache while clang runs.
         let saved_warnings = fs::read(dir.join("warnings")).map_err(|_| "cache cleared")?;
+        let marked = fs::read_to_string(dir.join("marked")).map_err(|_| "cache cleared")?;
+        let body = String::from_utf8_lossy(&self.source[entry.preamble_len..]);
+        if marked.lines().any(|name| body.contains(name)) {
+            return Err("uses a macro that a header deprecates");
+        }
         let mut c = Command::new(&self.compile.compiler);
         // Ours go first: the original may end in `-- file`.
         c.args(warm_flags(dir, entry.preamble_len));
