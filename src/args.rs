@@ -9,7 +9,7 @@ pub struct Compile {
     pub source: PathBuf,
     pub depfile: Option<PathBuf>,
     pub phony_deps: bool,
-    /// `-MD` rather than `-MMD`.
+    /// `-MD` alone; `-MMD` wins if both are given.
     pub system_deps: bool,
     /// Every argument that can affect parsing: no input, output, `-c`, `-include` or dependency flags.
     pub shared: Vec<String>,
@@ -38,7 +38,8 @@ const KNOWN_PREFIXES: &str = "-D -U -I -F -isystem -iquote -idirafter -O -W -g -
 const REFUSED_PREFIXES: &str = "-Wp, -Wunused-macros -Weverything -Wmax-tokens -Winclude-next-absolute-path -fmodule \
     -fcxx-modules -fpch -fprebuilt-module -fprofile-arcs -ftest-coverage -fcoverage-mapping -fsyntax-only -fdebug-macro \
     -fcrash -ftime- -fsave- -foptimization-record -fstack-usage -fplugin -fpass-plugin -fproc-stat-report -fdump \
-    -fdiagnostics-format -fembed-bitcode -frecord- -fworking-directory -gmodules -g3 -ggdb3 -grecord";
+    -fdiagnostics-format -fembed-bitcode -frecord- -fworking-directory -fdebug-compilation-dir \
+    -ffile-compilation-dir -gen-reproducer -gmodules -g3 -ggdb3 -grecord";
 
 const SOURCE_EXTENSIONS: &[&str] = &["cc", "cpp", "cxx", "c++", "cp", "C", "CPP"];
 
@@ -49,7 +50,7 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
         return Err(NOT_A_COMPILE.into());
     }
     let mut out = Compile { compiler: compiler.into(), ..Default::default() };
-    let (mut wants_deps, mut is_cpp, mut archs) = (false, false, 0);
+    let (mut wants_deps, mut user_deps, mut is_cpp, mut archs) = (false, false, false, 0);
     let (mut output, mut sources, mut refused) = (None, Vec::new(), None);
     let mut it = args.iter().map(|a| a.to_str().ok_or("non-UTF-8 argument"));
     while let Some(arg) = it.next() {
@@ -68,8 +69,7 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
             "-MT" | "-MQ" => drop(value()?),
             "-MD" | "-MMD" => {
                 wants_deps = true;
-                // The last one wins.
-                out.system_deps = arg == "-MD";
+                user_deps |= arg == "-MMD";
             }
             "-MP" => out.phony_deps = true,
             "-x" => match value()? {
@@ -108,6 +108,7 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
     if let Some(why) = refused {
         return Err(why);
     }
+    out.system_deps = !user_deps;
     if !wants_deps {
         out.depfile = None;
     } else if out.depfile.is_none() {
@@ -117,6 +118,13 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
     }
     out.source = source;
     Ok(out)
+}
+
+/// True if a compiler configuration file holds only flags that are safe on the command line too.
+pub fn is_plain_config(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let mut words = text.lines().filter(|l| !l.trim_start().starts_with('#')).flat_map(str::split_whitespace);
+    words.all(|w| !w.starts_with('@') && !w.contains(".cfg") && !starts(REFUSED_PREFIXES, w))
 }
 
 fn one_of(list: &str, arg: &str) -> bool {
@@ -185,6 +193,7 @@ mod tests {
             ("clang++ -Xclang -fdump-record-layouts -c a.cc", "flag -Xclang -fdump-record-layouts"),
             ("clang++ --config=x.cfg -c a.cc", "flag --config"),
             ("clang++ -working-directory=x -c a.cc", "flag -working-directory"),
+            ("clang++ -gen-reproducer=always -c a.cc", "flag -gen-reproducer"),
             ("clang++ -save-stats -c a.cc", "flag -save-stats"),
             ("clang++ --write-dependencies -c a.cc", "flag --write-dependencies"),
             ("clang++ -c a.cc -o", "missing argument value"),

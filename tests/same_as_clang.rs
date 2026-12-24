@@ -33,6 +33,8 @@ fn pragmas_that_reach_past_the_header_are_refused() {
         ("extname", "#pragma redefine_extname foo bar\n"),
         ("push-macro", "#define X 1\n#pragma push_macro(\"X\")\n#undef X\n#define X 2\n"),
         ("final", "#define X 1\n#pragma clang final(X)\n"),
+        ("eval", "#pragma clang fp eval_method(double)\n"),
+        ("pushed-by-macro", "#define DO(x) _Pragma(#x)\n#define SAVE(n) DO(push_macro(#n))\n#define X 1\nSAVE(X)\n"),
         ("pack", "#pragma pack(push, 1)\n"),
         ("diagnostic", "#pragma GCC diagnostic push\n"),
         ("section", "#pragma clang section bss=\"mybss\"\n"),
@@ -80,7 +82,8 @@ fn header_warnings_read_the_same() {
 
 #[test]
 fn depfiles_are_identical() {
-    let deps: [&[&str]; 5] = [&["-MD"], &["-MMD"], &["-MD", "-MP"], &["-MMD", "-MP"], &["-MD", "-MMD"]];
+    let deps: [&[&str]; 6] =
+        [&["-MD"], &["-MMD"], &["-MD", "-MP"], &["-MMD", "-MP"], &["-MD", "-MMD"], &["-MMD", "-MD"]];
     for (i, flags) in deps.into_iter().enumerate() {
         let mut p = Project::new(&format!("deps{i}"), &["-Igen dir"], HEADER);
         p.deps = flags;
@@ -128,4 +131,23 @@ fn a_header_that_does_not_compile_alone_is_left_out() {
     p.warmcc();
     assert_eq!(p.wait_for_builds(1), "partial, up to #include \"open.h\"");
     p.assert_warm_and_same("int g() { return f(); } }");
+}
+
+#[test]
+fn a_dependency_list_sent_to_a_pipe_does_not_hang() {
+    let p = Project::new("pipe", &[], HEADER);
+    p.warm_up();
+    p.body("int g;");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_warmcc"));
+    c.args(["clang++", "-c", "sub dir/a.cc", "-o", "w.o", "-MMD", "-MF", "/dev/stdout"]).current_dir(&p.dir);
+    let out = c.env("WARMCC_DIR", p.dir.join("cache")).output().unwrap();
+    assert!(String::from_utf8(out.stdout).unwrap().contains("h.h"));
+}
+
+#[test]
+fn errors_from_macros_deprecated_by_system_headers_are_kept() {
+    let mut p = Project::new("system-marks", &["-Werror", "-isystem", "sys"], "");
+    p.write("sys/s.h", "#define OLD 1\n#pragma clang deprecated(OLD)\n");
+    p.includes = "#include <s.h>";
+    p.warm_up_expecting("refused at #include <s.h>");
 }

@@ -91,8 +91,9 @@ fn run_unmodified(argv: &[OsString]) -> ExitCode {
 }
 
 fn prepare(compile: Compile) -> Result<(Cache, Job), String> {
-    if std::env::vars_os().any(|(name, _)| name.as_encoded_bytes().starts_with(b"CC_PRINT_")) {
-        return Err("CC_PRINT_ variables are set".into());
+    let hidden = |name: &[u8]| name.starts_with(b"CC_PRINT_") || name == b"CCC_OVERRIDE_OPTIONS";
+    if std::env::vars_os().any(|(name, _)| hidden(name.as_encoded_bytes())) {
+        return Err("CC_PRINT_ or CCC_OVERRIDE_OPTIONS is set".into());
     }
     let compiler = warm::find_compiler(&compile.compiler).ok_or("compiler not found")?;
     let id = format!("{compiler:?} {}", deps::stamp(&compiler).ok_or("compiler not readable")?);

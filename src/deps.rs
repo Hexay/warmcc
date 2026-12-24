@@ -47,7 +47,11 @@ pub fn read(depfile: &Path) -> Option<Vec<String>> {
 
 /// How clang lists a file it was given by this path.
 pub fn name_of(path: &Path) -> Option<&str> {
-    path.to_str().map(|p| p.trim_start_matches("./"))
+    let mut name = path.to_str()?;
+    while let Some(rest) = name.strip_prefix("./") {
+        name = rest.trim_start_matches('/');
+    }
+    Some(name)
 }
 
 /// Lists what clang would have without a cached preamble: the source, the preamble's `headers`, then the rest.
@@ -80,7 +84,7 @@ pub fn working_directories() -> Vec<PathBuf> {
 fn layout(target: &str, paths: &[String], phony: bool) -> String {
     let escape = |p: &str| p.replace('$', "$$").replace(' ', "\\ ").replace('#', "\\#");
     let mut out = format!("{target}:");
-    let mut column = out.len();
+    let mut column = out.lines().last().map_or(0, str::len);
     for path in paths {
         if column + path.len() + 3 > 75 {
             out += " \\\n ";
@@ -105,6 +109,14 @@ pub fn stamp(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_files_as_clang_does() {
+        assert_eq!(
+            [".//s/a.cc", "././a.cc", "../a.cc"].map(|p| name_of(Path::new(p)).unwrap()),
+            ["s/a.cc", "a.cc", "../a.cc"]
+        );
+    }
 
     #[test]
     fn rewrites_cache_paths_into_headers() {

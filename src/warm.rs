@@ -24,10 +24,9 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
-const KEYED_ENV: &[&str] =
-    &["CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "SDKROOT", "CCC_OVERRIDE_OPTIONS", "SOURCE_DATE_EPOCH"];
+const KEYED_ENV: &[&str] = &["CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "SDKROOT", "SOURCE_DATE_EPOCH"];
 
 /// Opt-in: faster, but Clang then emits templates in another order, so objects are no longer byte-identical.
 pub fn instantiates_early() -> bool {
@@ -69,7 +68,11 @@ impl Job {
         }
         let cuts = crate::preamble::scan(&source);
         let full_len = *cuts.last().ok_or("no usable preamble")?;
-        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        // Reading back a pipe would never end.
+        if compile.depfile.as_ref().is_some_and(|d| fs::metadata(d).is_ok_and(|m| !m.is_file())) {
+            return Err("dependency file is not a file".into());
+        }
+        let cwd = &deps::working_directories()[0];
         let env: Vec<_> = KEYED_ENV.iter().map(|v| format!("{v}={:?}", std::env::var_os(v))).collect();
         let context = format!(
             "{FORMAT}\n{compiler_id}\n{:?}\n{cwd:?}\n{:?}\n{:?}\n{env:?}\n{}",
@@ -150,7 +153,7 @@ impl Job {
             deps::rewrite(d, &cache.pch_root(), &self.compile.source, &headers, self.compile.phony_deps)
                 .map_err(|_| "dependency file not understood")?;
         }
-        let shown = io::stdout().write_all(&out.stdout).and_then(|()| {
+        let shown = io::stdout().write_all(&out.stdout).and_then(|()| io::stdout().flush()).and_then(|()| {
             let mut err = io::stderr().lock();
             err.write_all(&saved_warnings)?;
             err.write_all(&out.stderr)

@@ -30,8 +30,9 @@ Time to recompile one file after a small edit, debug build:
 compiled at normal speed. Optimized builds gain less: 3.2x on Abseil, 1.3x on DuckDB. Measure your own project with
 `tools/bench.py`.
 
-**Fast mode** (`export WARMCC_FAST=1`) also reuses template code from headers. The output is no longer byte-identical,
-because Clang emits templates in a different order. Abseil built this way passes all 359 of its tests.
+**Fast mode** (`export WARMCC_FAST=1`) also reuses template code from headers. It is experimental: a template used by a
+header can miss an overload or definition that your `.cpp` adds later, which can change results or fail to link. See
+[the details](docs/design.md#fast-mode). Abseil built this way passes all 359 of its tests.
 
 ## Is it safe?
 

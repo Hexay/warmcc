@@ -38,7 +38,19 @@ deletes the cache.
 | `WARMCC_LOG` | Append one line per decision, with the reason, to this file |
 | `WARMCC_DISABLE` | Run every command unmodified |
 | `WARMCC_JOBS` | Background builds allowed at once, default 2 |
-| `WARMCC_FAST` | Also reuse template code from headers (`-fpch-instantiate-templates`). Faster, but Clang emits templates in another order, so output is no longer byte-identical |
+| `WARMCC_FAST` | Experimental, see below |
+
+## Fast mode
+
+`WARMCC_FAST=1` adds `-fpch-instantiate-templates`, so templates that headers use are instantiated once, when the block
+is precompiled. Two things change:
+
+- Clang emits templates in another order, so output is not byte-identical.
+- Those templates cannot see what the `.cpp` file adds after its includes. Normally Clang waits until the end of the
+  file. If the `.cpp` adds an overload or specialization that such a template would pick up, the result can differ. If
+  it defines a static member of a class template that a header function uses, linking can fail.
+
+warmcc's check cannot catch this, because it does not see the rest of the file. Leave fast mode off if you are unsure.
 
 ## Known gaps
 
@@ -47,10 +59,12 @@ deletes the cache.
 - Compiler-made names of file-local lambdas can be numbered differently.
 - Warnings from headers come first and are counted on a line of their own ("1 warning generated").
 - Clang can repeat an "In file included from" line that it would otherwise leave out.
-- `#pragma clang deprecated` and `final` on macros in system headers do not warn.
+- `#pragma clang deprecated` and `final` on macros in system headers do not warn, unless `-Werror` is used.
 - A new file that turns a failed `__has_include` into a successful one is not noticed.
 - A new header that shadows an existing one is noticed in the include search path and beside the source file, but not
   beside another header.
+- A Clang configuration file is noticed when it changes or appears beside the compiler, but not when it first appears
+  in a system or home directory. Compiler wrappers that are programs, not scripts, may hide flags in the same way.
 - Files that start with a byte order mark always compile normally.
 
 ## Prior art

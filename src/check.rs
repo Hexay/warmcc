@@ -1,8 +1,8 @@
 //! Precompiling a preamble and proving that using it changes nothing. See docs/design.md.
 
 use crate::cache::{Entry, Header, Kind};
-use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{deps, pragmas, search};
+use crate::warm::{Job, find_compiler, instantiates_early, warm_flags};
+use crate::{args, deps, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -72,7 +72,11 @@ impl Job {
         let search = search::Search::ask(self.clang(), self.source_dir())?;
         let shadows = search::shadows(headers.iter().map(|h| h.path.as_str()), &search.directories);
         headers.extend(shadows.into_iter().map(|path| Header { path, stamp: None, kind: Kind::Unlisted }));
-        for path in search.config_files {
+        // A new configuration file beside the compiler changes the directory.
+        let beside = find_compiler(&self.compile.compiler).and_then(|c| Some(c.parent()?.to_str()?.to_owned()));
+        let configured = search.config_files.iter().any(|f| !args::is_plain_config(Path::new(f)));
+        let usable = usable && !configured;
+        for path in search.config_files.into_iter().chain(beside) {
             let stamp = deps::stamp(Path::new(&path));
             headers.push(Header { path, stamp, kind: Kind::Unlisted });
         }
@@ -144,11 +148,11 @@ impl Job {
         let mut pushed = BTreeSet::new();
         for path in headers {
             let text = fs::read(path)?;
-            let text = String::from_utf8_lossy(&text);
-            if user.contains(path) && pragmas::marks_macros(&text) {
+            let text = pragmas::normalised(&String::from_utf8_lossy(&text));
+            let matters = user.contains(path) || self.compile.shared.iter().any(|f| f.starts_with("-Werror"));
+            if (matters && pragmas::marks_macros(&text)) || !pragmas::pushed_macros(&text, &mut pushed) {
                 return Ok(false);
             }
-            pragmas::pushed_macros(&text, &mut pushed);
         }
         if pushed.is_empty() {
             return Ok(true);
