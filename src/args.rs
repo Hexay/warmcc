@@ -33,7 +33,7 @@ const LATER_PREFIXES: &str = "-Wl, -Wa, -L -l";
 
 /// Anything not listed runs unmodified: a flag nobody thought of may write files or change what headers mean.
 const KNOWN: &str = "-pthread -pedantic -pedantic-errors -ansi -w -pipe -nostdinc -nostdinc++ -nostdlibinc -pie -no-pie \
-    -static -shared -rdynamic -Qunused-arguments";
+    -static -shared -rdynamic -Qunused-arguments -canonical-prefixes -no-canonical-prefixes";
 const KNOWN_PREFIXES: &str = "-D -U -I -F -isystem -iquote -idirafter -O -W -g -f -m -std= -stdlib= --std= --target= \
     --sysroot= --gcc-toolchain= --gcc-install-dir= --gcc-triple= --rtlib= -rtlib= \
     --unwindlib= -unwindlib= -resource-dir=";

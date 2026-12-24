@@ -35,9 +35,13 @@ Time to recompile one file after a small edit, debug build:
 |---|---|---|---|
 | Abseil | 2.9x | 60 of 60 files | 3.8x |
 | Stockfish\* | 2.3x | 10 of 10 files | |
+| OpenCV | 2.2x | 54 of 54 files | |
+| Protobuf | 2.1x | 59 of 59 files | |
+| Godot | 2.0x | 55 of 55 files | |
 | spdlog | 2.0x | 56 of 56 files | |
 | Catch2 | 1.9x | 60 of 60 files | |
 | DuckDB | 1.9x | 58 of 58 files | 3.3x |
+| LLVM | 1.9x | 77 of 77 files | |
 | kakoune | 1.8x | 58 of 58 files | |
 | RocksDB | 1.7x | 46 of 46 files | 2.0x |
 | btop | 1.6x | 5 of 5 files | |
@@ -53,7 +57,8 @@ Time to recompile one file after a small edit, debug build:
 | nlohmann/json | 1.1x | 58 of 58 files | |
 | CLI11 | none | 1 of 1 file | |
 
-\* Optimized build. kakoune was built with `-g`: its own `-g3` turns warmcc off.
+\* Optimized build. Godot and kakoune were built with `-g`: their own `-g3` turns warmcc off. LLVM and OpenCV were built
+without their own precompiled headers, which also turn it off.
 
 warmcc saves the time spent reading headers. Files that spend their time on their own templates gain little. Optimized
 builds also gain less: 2.6x on Abseil, 1.5x on DuckDB.
