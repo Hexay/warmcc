@@ -1,4 +1,4 @@
-"""Edits real files, rebuilds each with and without warmcc, and compares time and generated code.
+"""Edits real files, rebuilds each with and without warmcc, and compares time, code, messages and depfiles.
 
 usage: bench.py <warmcc> <build-dir with compile_commands.json> <files> <workers> [extra flags...]
 Sources are edited in place and restored, so point it at a throwaway checkout.
@@ -79,14 +79,19 @@ def one(job):
                     return name, "never warmed: " + open(log).read().splitlines()[-1].split("\t")[2], None
                 time.sleep(0.1)
             edit(3)
-            _, warm_wall, warm_cpu = timed([warmcc, *command(t + "/w.o")], cwd, env)
+            warm, warm_wall, warm_cpu = timed([warmcc, *command(t + "/w.o")], cwd, env)
             lines = [x.split("\t") for x in open(log).read().splitlines()]
             if lines[-1][0] != "warm":
                 built = next(x[2] for x in lines if x[0] == "build")
                 return name, f"plain: {lines[-1][2]} ({built})", None
-            _, plain_wall, plain_cpu = timed(command(t + "/p.o"), cwd, os.environ)
+            plain, plain_wall, plain_cpu = timed(command(t + "/p.o"), cwd, os.environ)
             same = open(t + "/w.o", "rb").read() == open(t + "/p.o", "rb").read()
             verdict = "identical file" if same else "identical code" if code_sections(t + "/w.o") == code_sections(t + "/p.o") else "DIFFERENT CODE"
+            if warm.stderr != plain.stderr:
+                verdict += ", DIFFERENT MESSAGES"
+            deps = [open(t + f"/{x}.o.d").read().split(":", 1)[1].split() if os.path.exists(t + f"/{x}.o.d") else None for x in "wp"]
+            if deps[0] != deps[1]:
+                verdict += ", DIFFERENT DEPFILE"
             pch = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(t + "/cache/pch") for f in fs)
             return name, verdict, (plain_wall, warm_wall, plain_cpu, warm_cpu, pch)
         finally:
@@ -107,7 +112,7 @@ def main():
             if row:
                 rows.append(row)
             if "DIFFERENT" in verdict:
-                print("  DIFFERENT CODE:", name)
+                print(f"  {verdict}: {name}")
     print(f"{os.path.basename(build)} {' '.join(extra)}: {len(jobs)} files, {dict(verdicts)}")
     if rows:
         plain, warm, plain_cpu, warm_cpu, size = map(sum, zip(*rows))

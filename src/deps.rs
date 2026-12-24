@@ -1,10 +1,13 @@
 //! Make-style dependency files, and the file stamps that decide whether a cached preamble is still valid.
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// The file, existing only for clang, that a preamble is precompiled from. It appears to lie beside the source.
+pub const PREAMBLE_NAME: &str = ".warmcc-preamble.hpp";
 
 /// Prerequisites of the first rule, in their escaped form.
 fn prerequisites(text: &str) -> Option<(&str, Vec<String>)> {
@@ -42,26 +45,55 @@ pub fn read(depfile: &Path) -> Option<Vec<String>> {
     Some(prerequisites(&text)?.1.iter().map(|w| unescape(w)).collect())
 }
 
-/// Replaces cache-internal prerequisites with the headers the cached preamble came from.
-pub fn rewrite(depfile: &Path, cache_dir: &Path, headers: &[String], phony: bool) -> io::Result<()> {
-    let bad = || io::Error::other("unreadable depfile");
+/// How clang lists a file it was given by this path.
+pub fn name_of(path: &Path) -> Option<&str> {
+    path.to_str().map(|p| p.trim_start_matches("./"))
+}
+
+/// Lists what clang would have without a cached preamble: the source, the preamble's `headers`, then the rest.
+pub fn rewrite(depfile: &Path, pch_root: &Path, source: &Path, headers: &[String], phony: bool) -> io::Result<()> {
     let text = fs::read_to_string(depfile)?;
-    let (target, words) = prerequisites(&text).ok_or_else(bad)?;
+    let (target, words) = prerequisites(&text).ok_or_else(|| io::Error::other("unreadable depfile"))?;
+    let mut all = vec![name_of(source).ok_or_else(|| io::Error::other("non-UTF-8 path"))?.to_owned()];
+    all.extend(headers.iter().cloned());
     // Clang lists the preamble's own inputs too, but made absolute.
-    let cwd = std::env::current_dir()?;
-    let redundant = |p: &str| {
-        let relative = Path::new(p).strip_prefix(&cwd).ok().and_then(Path::to_str);
-        Path::new(p).starts_with(cache_dir) || relative.is_some_and(|r| headers.iter().any(|h| h == r))
-    };
-    let own: Vec<_> = words.into_iter().filter(|w| !redundant(&unescape(w))).collect();
-    let mut seen: BTreeSet<_> = own.iter().cloned().collect();
-    let added = headers.iter().map(|h| h.replace('$', "$$").replace(' ', "\\ ").replace('#', "\\#"));
-    let all: Vec<_> = own.iter().cloned().chain(added.filter(|h| seen.insert(h.clone()))).collect();
-    let mut out = format!("{target}: {}\n", all.join(" \\\n  "));
-    if phony {
-        out.extend(all.iter().skip(1).map(|h| format!("\n{h}:\n")));
+    let here = working_directories();
+    let mut known: HashSet<_> = all.iter().map(|p| here[0].join(p)).collect();
+    let ours = |p: &Path| p.starts_with(pch_root) || p.file_name().is_some_and(|n| n == PREAMBLE_NAME);
+    for path in words.iter().map(|w| unescape(w)).filter(|p| !ours(Path::new(p))) {
+        let relative = here.iter().find_map(|d| Path::new(&path).strip_prefix(d).ok()).unwrap_or(Path::new(&path));
+        if known.insert(here[0].join(relative)) {
+            all.push(path);
+        }
     }
-    fs::write(depfile, out)
+    fs::write(depfile, layout(target, &all, phony))
+}
+
+/// As the shell sees it, which is what clang uses, and with symlinks resolved.
+pub fn working_directories() -> Vec<PathBuf> {
+    let real = std::env::current_dir().unwrap_or_default();
+    let shell = std::env::var_os("PWD").map(PathBuf::from).filter(|p| p.canonicalize().is_ok_and(|p| p == real));
+    shell.into_iter().chain([real]).collect()
+}
+
+/// Wraps lines exactly where clang does.
+fn layout(target: &str, paths: &[String], phony: bool) -> String {
+    let escape = |p: &str| p.replace('$', "$$").replace(' ', "\\ ").replace('#', "\\#");
+    let mut out = format!("{target}:");
+    let mut column = out.len();
+    for path in paths {
+        if column + path.len() + 3 > 75 {
+            out += " \\\n ";
+            column = 2;
+        }
+        out += &format!(" {}", escape(path));
+        column += path.len() + 1;
+    }
+    out.push('\n');
+    if phony {
+        out.extend(paths.iter().skip(1).map(|p| format!("{}:\n", escape(p))));
+    }
+    out
 }
 
 /// Identity of a file's contents, cheap enough to check for every header on every compile.
@@ -79,10 +111,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("warmcc-deps-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let d = dir.join("a.d");
-        fs::write(&d, "a.o: /s/a.cc \\\n  /cache/x/p.pch /s/my\\ dir/b.h\n").unwrap();
-        rewrite(&d, Path::new("/cache"), &["/s/c.h".into(), "/s/my dir/b.h".into()], true).unwrap();
-        assert_eq!(read(&d).unwrap(), ["/s/a.cc", "/s/my dir/b.h", "/s/c.h"]);
-        assert!(fs::read_to_string(&d).unwrap().ends_with("\n/s/my\\ dir/b.h:\n\n/s/c.h:\n"));
+        fs::write(&d, "a.o: /s/a.cc \\\n  /cache/pch/x/p.pch /s/my\\ dir/b.h /cache/gen.h\n").unwrap();
+        let headers = ["/s/c.h".into(), "/s/my dir/b.h".into()];
+        rewrite(&d, Path::new("/cache/pch"), Path::new("/s/a.cc"), &headers, true).unwrap();
+        assert_eq!(read(&d).unwrap(), ["/s/a.cc", "/s/c.h", "/s/my dir/b.h", "/cache/gen.h"]);
+        assert!(fs::read_to_string(&d).unwrap().ends_with("\n/s/c.h:\n/s/my\\ dir/b.h:\n/cache/gen.h:\n"));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

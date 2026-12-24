@@ -2,15 +2,18 @@
 
 mod args;
 mod cache;
+mod check;
 mod deps;
 mod history;
+mod pragmas;
 mod preamble;
 mod search;
 mod warm;
 
 use args::Compile;
-use cache::Cache;
+use cache::{Cache, Entry};
 use std::ffi::OsString;
+use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
@@ -31,7 +34,7 @@ With CMake: -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_COMPILER_LAUNCHER=warmcc
 /// Set for the detached process that prepares a preamble.
 const BUILD_ONLY: &str = "WARMCC_INTERNAL_BUILD";
 
-const WARM_FAILED: &str = "warm compile failed";
+pub const WARM_FAILED: &str = "warm compile failed";
 
 fn main() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -88,20 +91,30 @@ fn run_unmodified(argv: &[OsString]) -> ExitCode {
 }
 
 fn prepare(compile: Compile) -> Result<(Cache, Job), String> {
+    if std::env::vars_os().any(|(name, _)| name.as_encoded_bytes().starts_with(b"CC_PRINT_")) {
+        return Err("CC_PRINT_ variables are set".into());
+    }
     let compiler = warm::find_compiler(&compile.compiler).ok_or("compiler not found")?;
     let id = format!("{compiler:?} {}", deps::stamp(&compiler).ok_or("compiler not readable")?);
     let cache = Cache::open().map_err(|e| e.to_string())?;
     let is_clang = cache.is_clang(&warm::hash(&[id.as_bytes()]), || {
+        // A script may take flags from places that are not tracked.
+        let mut start = [0; 2];
+        std::fs::File::open(&compiler).ok()?.read_exact(&mut start).ok()?;
+        if start == *b"#!" {
+            return Some(false);
+        }
         let out = Command::new(&compiler).arg("--version").output().ok()?;
         Some(String::from_utf8_lossy(&out.stdout).contains("clang version"))
     });
     if !is_clang {
-        return Err("compiler is not clang".into());
+        return Err("compiler is not clang, or is a script".into());
     }
     Ok((cache, Job::new(compile, &id)?))
 }
 
 fn build(cache: &Cache, job: &Job) -> ExitCode {
+    close_inherited_files();
     let started = Instant::now();
     let slot = cache.build_slot().ok_or("busy".to_owned());
     let outcome = slot.and_then(|_slot| job.build(cache).map_err(|e| e.to_string()));
@@ -111,7 +124,8 @@ fn build(cache: &Cache, job: &Job) -> ExitCode {
 
 fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
     let started = Instant::now();
-    let Err(why) = try_warm(argv, cache, job) else {
+    let entry = cache.load(&job.key);
+    let Err(why) = try_warm(argv, cache, job, entry.as_ref()) else {
         history::record(Some(cache), "warm", "", &job.compile.source, started.elapsed());
         return ExitCode::SUCCESS;
     };
@@ -124,17 +138,19 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
         }
     };
     history::record(Some(cache), "plain", why, &job.compile.source, started.elapsed());
-    if status.success() && why == WARM_FAILED {
-        // The preamble is at fault, not the code, so it would fail again on every edit.
-        cache.refuse(&job.key);
+    // The preamble is at fault, not the code, so it would fail again on every edit.
+    if status.success()
+        && why == WARM_FAILED
+        && let Some(dir) = entry.and_then(|e| e.dir)
+    {
+        cache.refuse(&job.key, &dir);
     }
     ExitCode::from(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8)
 }
 
-fn try_warm(argv: &[OsString], cache: &Cache, job: &Job) -> Result<(), &'static str> {
+fn try_warm(argv: &[OsString], cache: &Cache, job: &Job, entry: Option<&Entry>) -> Result<(), &'static str> {
     let edited = cache.source_was_edited(&job.file_key, &warm::hash(&[&job.source]));
-    let entry = cache.load(&job.key);
-    let header_changed = entry.as_ref().is_some_and(|e| !e.is_fresh());
+    let header_changed = entry.is_some_and(|e| !e.is_fresh());
     let Some(entry) = entry.filter(|_| !header_changed) else {
         // Someone is working on this file: its text changed, or it was warm until a header did.
         let warming = edited || (header_changed && cache.used_recently(&job.key));
@@ -145,7 +161,20 @@ fn try_warm(argv: &[OsString], cache: &Cache, job: &Job) -> Result<(), &'static 
     };
     let dir = entry.dir.as_ref().ok_or("headers refused")?;
     cache.touch(&job.key);
-    if job.compile_warm(cache, &entry, dir).unwrap_or(false) { Ok(()) } else { Err(WARM_FAILED) }
+    job.compile_warm(cache, entry, dir)
+}
+
+/// A pipe held open here would keep the build tool waiting for a compile that has finished.
+fn close_inherited_files() {
+    unsafe extern "C" {
+        fn close(fd: i32) -> i32;
+    }
+    let names = std::fs::read_dir("/dev/fd").into_iter().flatten().flatten().map(|e| e.file_name());
+    let open: Vec<i32> = names.filter_map(|n| n.to_str()?.parse().ok()).collect();
+    for fd in open.into_iter().filter(|fd| *fd > 2) {
+        // SAFETY: runs before this process opens any file it keeps.
+        unsafe { close(fd) };
+    }
 }
 
 /// Detached with no inherited pipes, so the build tool does not wait for it.

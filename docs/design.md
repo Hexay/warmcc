@@ -7,14 +7,19 @@
    text, the flags, the compiler and every header must be unchanged.
 
 **The check.** The block is compiled as a file of its own, with and without the precompiled header, and the
-unoptimised LLVM IR must be identical. Headers that embed the date or time are refused. If the check fails, warmcc
-looks for the longest run of includes that passes.
+unoptimised LLVM IR must be identical. Headers are also refused if they use the date or time, or leave behind pragma
+state that a precompiled header loses, such as an unmatched `push_macro`. If the check fails, warmcc looks for the
+longest run of includes that passes.
+
+**Paths.** The block is precompiled from a file that only exists in a Clang file overlay, beside the source. Quoted
+includes, messages, `__FILE__` and `__BASE_FILE__` therefore come out as they would without warmcc.
 
 **After a header edit.** Files that depend on it compile normally once. Those you worked on in the last four hours are
 warmed again in the background.
 
 **What is left alone.** Anything that is not one C++ file compiled with `-c`: linking, C, modules, coverage, existing
-precompiled headers. These commands run unmodified.
+precompiled headers, and any flag warmcc does not know (`src/args.rs`). These commands run unmodified. So does a
+compiler that is a script, because it may take flags from places warmcc cannot see.
 
 **When something breaks.** If a warm compile fails, the original command runs. If that one succeeds, the precompiled
 block was at fault and is not used again until a header changes.
@@ -37,11 +42,16 @@ deletes the cache.
 
 ## Known gaps
 
-- With `-g`, a few types that nothing refers to are missing from the debug info, as with any Clang PCH. Functions and
-  the types they use are all there; `tools/debug_info.py` compares two object files.
+- With `-g`, a few declarations that nothing refers to are missing from the debug info, as with any Clang PCH.
+  Functions and the types they use are all there; `tools/debug_info.py` compares two object files.
+- Compiler-made names of file-local lambdas can be numbered differently.
+- Warnings from headers come first and are counted on a line of their own ("1 warning generated").
+- Clang can repeat an "In file included from" line that it would otherwise leave out.
+- `#pragma clang deprecated` and `final` on macros in system headers do not warn.
 - A new file that turns a failed `__has_include` into a successful one is not noticed.
 - A new header that shadows an existing one is noticed in the include search path and beside the source file, but not
   beside another header.
+- Files that start with a byte order mark always compile normally.
 
 ## Prior art
 

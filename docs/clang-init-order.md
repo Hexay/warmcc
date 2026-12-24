@@ -17,5 +17,6 @@ It happens when a namespace is reopened, inside `extern "C"` blocks, and when gl
 globals outside it. This is stock Clang, without warmcc. Run [`clang-init-order.sh`](clang-init-order.sh) to see it,
 or `tools/init_order.py` to test a header of your own.
 
-warmcc compares both ways of compiling a header block before using it, and leaves out headers that differ. `warmcc --stats` names them. Globals
-marked `constexpr` are not affected, because nothing runs at startup to initialize them.
+warmcc compares both ways of compiling a header block before using it, and leaves out headers that differ.
+`warmcc --stats` names them. Globals marked `constexpr` are not affected, because nothing runs at startup to
+initialize them.

@@ -15,7 +15,8 @@ jobs:
           - { os: ubuntu-24.04, llvm: 20 }
           - { os: ubuntu-24.04, llvm: 21 }
           - { os: ubuntu-24.04, llvm: 22 }
-          - { os: macos-latest, llvm: apple }
+          - { os: macos-15, llvm: apple }
+          - { os: macos-15-intel, llvm: apple intel }
     name: clang ${{ matrix.llvm }}
     runs-on: ${{ matrix.os }}
     steps:

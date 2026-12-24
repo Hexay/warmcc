@@ -5,14 +5,32 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The include search path, in order, of a compiler command that has its flags but no input yet.
-pub fn directories(mut clang: Command) -> io::Result<Vec<PathBuf>> {
-    let out = clang.args(["-v", "-E", "-x", "c++", "/dev/null"]).env("LC_ALL", "C").output()?;
-    let text = String::from_utf8_lossy(&out.stderr);
-    let listed =
-        text.lines().skip_while(|l| !l.starts_with("#include \"...\"")).take_while(|l| *l != "End of search list.");
-    let found: Vec<_> = listed.filter_map(|l| l.strip_prefix(' ')).map(PathBuf::from).collect();
-    if found.is_empty() { Err(io::Error::other("no include search path")) } else { Ok(found) }
+/// What clang looks through before it reads a source file.
+pub struct Search {
+    /// In order, starting with the source's own.
+    pub directories: Vec<PathBuf>,
+    pub config_files: Vec<String>,
+}
+
+impl Search {
+    /// Asks a compiler command that has its flags but no input yet.
+    pub fn ask(mut clang: Command, source_dir: &Path) -> io::Result<Self> {
+        let out = clang.args(["-v", "-E", "-x", "c++", "/dev/null"]).env("LC_ALL", "C").output()?;
+        let text = String::from_utf8_lossy(&out.stderr);
+        let listed =
+            text.lines().skip_while(|l| !l.starts_with("#include \"...\"")).take_while(|l| *l != "End of search list.");
+        let found: Vec<_> = listed
+            .filter_map(|l| l.strip_prefix(' '))
+            .filter(|l| !l.ends_with("(framework directory)"))
+            .map(PathBuf::from)
+            .collect();
+        if found.is_empty() {
+            return Err(io::Error::other("no include search path"));
+        }
+        let config_files =
+            text.lines().filter_map(|l| l.strip_prefix("Configuration file: ")).map(str::to_owned).collect();
+        Ok(Self { directories: [vec![source_dir.to_owned()], found].concat(), config_files })
+    }
 }
 
 /// Paths that do not exist but would be found before one of `headers`. If a whole directory is missing, it stands

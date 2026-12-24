@@ -23,14 +23,22 @@ pub struct Compile {
 pub const NOT_A_COMPILE: &str = "not a compile";
 pub const NOT_CPP: &str = "not C++";
 
-const TAKES_VALUE: &str = "-I -D -U -L -F -isystem -iquote -idirafter -isysroot -iprefix -iwithprefix \
-    -iwithprefixbefore -iframework -target --sysroot -Xclang -Xpreprocessor -Xassembler -Xlinker -mllvm --param \
+const TAKES_VALUE: &str = "-I -D -U -F -isystem -iquote -idirafter -isysroot -iframework -target --sysroot -Xclang \
     -stdlib++-isystem -cxx-isystem -resource-dir -arch";
 
-const REFUSED_PREFIXES: &str = "@ -include -imacros -x -E -S -Wp, -fmodule -fcxx-modules -fpch -emit-pch \
-    -fprebuilt-module --analyze --precompile -save-temps --save-temps --coverage -fprofile-arcs -ftest-coverage \
-    -fcoverage-mapping -fsyntax-only -fdebug-macro -gmodules -g3 -ggdb3 -ivfsoverlay -preamble -fcrash -ftime-trace \
-    -ftime-report -H --serialize-diagnostics -###";
+/// These only matter after parsing, so the preamble does not depend on them.
+const LATER_VALUE: &str = "-L -l -mllvm -Xassembler -Xlinker";
+const LATER_PREFIXES: &str = "-Wl, -Wa, -L -l";
+
+/// Anything not listed runs unmodified: a flag nobody thought of may write files or change what headers mean.
+const KNOWN: &str = "-pthread -pedantic -pedantic-errors -ansi -w -pipe -nostdinc -nostdinc++ -nostdlibinc -pie -no-pie \
+    -static -shared -rdynamic -Qunused-arguments";
+const KNOWN_PREFIXES: &str = "-D -U -I -F -isystem -iquote -idirafter -O -W -g -f -m -std= -stdlib= --std= --target= \
+    --sysroot= --gcc-toolchain= --gcc-install-dir= -resource-dir=";
+const REFUSED_PREFIXES: &str = "-Wp, -Wunused-macros -Weverything -Wmax-tokens -Winclude-next-absolute-path -fmodule \
+    -fcxx-modules -fpch -fprebuilt-module -fprofile-arcs -ftest-coverage -fcoverage-mapping -fsyntax-only -fdebug-macro \
+    -fcrash -ftime- -fsave- -foptimization-record -fstack-usage -fplugin -fpass-plugin -fproc-stat-report -fdump \
+    -fdiagnostics-format -fembed-bitcode -frecord- -fworking-directory -gmodules -g3 -ggdb3 -grecord";
 
 const SOURCE_EXTENSIONS: &[&str] = &["cc", "cpp", "cxx", "c++", "cp", "C", "CPP"];
 
@@ -60,7 +68,8 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
             "-MT" | "-MQ" => drop(value()?),
             "-MD" | "-MMD" => {
                 wants_deps = true;
-                out.system_deps |= arg == "-MD";
+                // The last one wins.
+                out.system_deps = arg == "-MD";
             }
             "-MP" => out.phony_deps = true,
             "-x" => match value()? {
@@ -68,18 +77,24 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
                 _ => return Err(NOT_CPP.into()),
             },
             _ if is_empty_module_map(arg) => {}
-            _ if TAKES_VALUE.split(' ').any(|t| t == arg) => {
+            _ if one_of(LATER_VALUE, arg) => drop(value()?),
+            _ if starts(LATER_PREFIXES, arg) => {}
+            _ if one_of(TAKES_VALUE, arg) => {
                 let v = value()?;
-                if arg == "-Xclang" && ["pch", "module", "include"].iter().any(|w| v.contains(w)) {
+                if arg == "-Xclang" && (!v.starts_with("-f") || starts(REFUSED_PREFIXES, v) || v.contains("dump")) {
                     refused = refused.or(Some(format!("flag -Xclang {v}")));
                 }
                 archs += usize::from(arg == "-arch");
                 out.shared.extend([arg.to_owned(), v.to_owned()]);
             }
-            _ if arg.starts_with("-M") || REFUSED_PREFIXES.split(' ').any(|p| arg.starts_with(p)) => {
-                refused = refused.or(Some(format!("flag {}", arg.split(['=', '/']).next().unwrap_or(arg))));
+            _ if arg.starts_with("-o") => output = Some(PathBuf::from(&arg[2..])),
+            _ if arg.starts_with(['-', '@']) && arg.len() > 1 => {
+                let known = one_of(KNOWN, arg) || starts(KNOWN_PREFIXES, arg);
+                if !known || starts(REFUSED_PREFIXES, arg) {
+                    refused = refused.or(Some(format!("flag {}", arg.split(['=', '/']).next().unwrap_or(arg))));
+                }
+                out.shared.push(arg.to_owned());
             }
-            _ if arg.starts_with('-') && arg.len() > 1 => out.shared.push(arg.to_owned()),
             _ => sources.push(PathBuf::from(arg)),
         }
     }
@@ -102,6 +117,14 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
     }
     out.source = source;
     Ok(out)
+}
+
+fn one_of(list: &str, arg: &str) -> bool {
+    list.split_whitespace().any(|x| x == arg)
+}
+
+fn starts(list: &str, arg: &str) -> bool {
+    list.split_whitespace().any(|x| arg.starts_with(x))
 }
 
 /// CMake passes `@<object>.modmap` to every C++20 compile; it is empty unless the file uses modules.
@@ -135,6 +158,7 @@ mod tests {
         let depfile = |s: &str| p(s).unwrap().depfile;
         assert_eq!(depfile("clang++ -MMD -MP -c src/a.cc -o out/a.o"), Some("out/a.d".into()));
         assert_eq!(depfile("clang++ -MMD -c src/a.cc"), Some("a.d".into()));
+        assert_eq!(depfile("clang++ -MMD -c src/a.cc -oout/a.o"), Some("out/a.d".into()));
         assert_eq!(depfile("clang++ -MF x.d -c src/a.cc"), None);
     }
 
@@ -158,6 +182,11 @@ mod tests {
             ("clang++ @missing.modmap -c a.cc -o a.o", "flag @missing.modmap"),
             ("clang++ -arch arm64 -arch x86_64 -c a.cc -o a.o", "several -arch flags"),
             ("clang++ -Xclang -include-pch -Xclang p -c a.cc -o a.o", "flag -Xclang -include-pch"),
+            ("clang++ -Xclang -fdump-record-layouts -c a.cc", "flag -Xclang -fdump-record-layouts"),
+            ("clang++ --config=x.cfg -c a.cc", "flag --config"),
+            ("clang++ -working-directory=x -c a.cc", "flag -working-directory"),
+            ("clang++ -save-stats -c a.cc", "flag -save-stats"),
+            ("clang++ --write-dependencies -c a.cc", "flag --write-dependencies"),
             ("clang++ -c a.cc -o", "missing argument value"),
         ] {
             assert_eq!(p(s).err().as_deref(), Some(why), "{s}");

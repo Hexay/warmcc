@@ -1,0 +1,131 @@
+//! Cases where a precompiled header is known to give a different result, found by trying to break warmcc.
+
+#[allow(dead_code)]
+mod common;
+
+use common::{HEADER, Project};
+use std::process::Command;
+
+#[test]
+fn headers_are_found_where_clang_finds_them() {
+    let mut p = Project::new("lookup", &["-Ilib", "-Iinc"], "");
+    p.includes = "#include <x.h>";
+    p.write("sub dir/config.h", "#define V 1\n");
+    p.write("inc/config.h", "#define V 2\n");
+    p.write("lib/x.h", "#include \"config.h\"\ninline int f() { return V; }\n");
+    p.warm_up();
+    p.assert_warm_and_same("int g() { return f(); }");
+}
+
+#[test]
+fn debug_info_and_paths_match() {
+    // No standard headers: clang leaves their unused declarations out of the debug info, see docs/design.md.
+    let header = "inline const char* base() { return __BASE_FILE__; }\nstruct T { int x; };\n";
+    let mut p = Project::new("paths", &["-g"], header);
+    p.includes = "#include \"h.h\"";
+    p.warm_up();
+    p.assert_warm_and_same("T t; const char* g() { return base(); }");
+}
+
+#[test]
+fn pragmas_that_reach_past_the_header_are_refused() {
+    let cases = [
+        ("extname", "#pragma redefine_extname foo bar\n"),
+        ("push-macro", "#define X 1\n#pragma push_macro(\"X\")\n#undef X\n#define X 2\n"),
+        ("final", "#define X 1\n#pragma clang final(X)\n"),
+        ("pack", "#pragma pack(push, 1)\n"),
+        ("diagnostic", "#pragma GCC diagnostic push\n"),
+        ("section", "#pragma clang section bss=\"mybss\"\n"),
+        ("time", "#pragma clang diagnostic ignored \"-Wdate-time\"\ninline const char* t() { return __TIME__; }\n"),
+    ];
+    std::thread::scope(|s| {
+        for (name, text) in cases {
+            s.spawn(move || Project::new(name, &[], text).warm_up_expecting("refused at #include \"h.h\""));
+        }
+    });
+}
+
+#[test]
+fn pragmas_clang_remembers_stay_warm() {
+    let header = "#define X 1\n#pragma push_macro(\"X\")\n#undef X\n#define X 2\n#pragma pop_macro(\"X\")\n\
+        #pragma GCC diagnostic ignored \"-Wunused-variable\"\n#pragma pack(2)\n#pragma GCC poison never_say_this\n\
+        #pragma STDC FP_CONTRACT OFF\n";
+    for (name, flags) in [("kept", ["-Wall", "-O2"]), ("kept-quiet", ["-w", "-O2"])] {
+        let p = Project::new(name, &flags, header);
+        p.warm_up();
+        p.assert_warm_and_same(
+            "struct S { char c; int i; }; int size = sizeof(S) + X;\n\
+         int g() { int unused; return 0; } double m(double a, double b, double c) { return a * b + c; }",
+        );
+    }
+}
+
+#[test]
+fn a_comment_that_swallows_the_next_line_does_so_in_both() {
+    let mut p = Project::new("comment", &["-Wno-comment"], HEADER);
+    p.includes = "#include \"h.h\"\n#include <vector> // see C:\\ \nint swallowed = 5;";
+    p.warm_up();
+    p.assert_warm_and_same("int g() { return 1; }");
+}
+
+#[test]
+fn header_warnings_read_the_same() {
+    let p = Project::new("wording", &["-Wall"], &format!("{HEADER}inline int w() {{ int unused; return 0; }}\n"));
+    p.warm_up();
+    p.body("int g;");
+    let warm = p.warmcc();
+    assert_eq!(warm.0, "warm");
+    assert_eq!(warm.2.stderr, p.command(None, "p.o").stderr);
+}
+
+#[test]
+fn depfiles_are_identical() {
+    let deps: [&[&str]; 5] = [&["-MD"], &["-MMD"], &["-MD", "-MP"], &["-MMD", "-MP"], &["-MD", "-MMD"]];
+    for (i, flags) in deps.into_iter().enumerate() {
+        let mut p = Project::new(&format!("deps{i}"), &["-Igen dir"], HEADER);
+        p.deps = flags;
+        p.write("gen dir/only in body.h", "");
+        p.warm_up();
+        p.assert_warm_and_same("int g;\n#include \"only in body.h\"\n#include <map>");
+    }
+}
+
+#[test]
+fn a_joined_output_name_is_never_overwritten() {
+    let p = Project::new("joined", &[], HEADER);
+    let run = |body: &str| {
+        p.body(body);
+        let mut c = Command::new(env!("CARGO_BIN_EXE_warmcc"));
+        c.args(["clang++", "-c", "sub dir/a.cc", "-oj.o"]).current_dir(&p.dir);
+        c.env("WARMCC_DIR", p.dir.join("cache")).env("WARMCC_LOG", p.dir.join("log"));
+        assert!(c.status().unwrap().success());
+        p.read("j.o")
+    };
+    run("int a;");
+    let object = run("int b;");
+    assert_eq!(p.wait_for_builds(1), "done");
+    assert!(p.read("j.o") == object);
+}
+
+#[test]
+fn an_object_written_to_stdout_arrives() {
+    let p = Project::new("stdout", &[], HEADER);
+    p.warm_up();
+    p.body("int g;");
+    p.command(None, "p.o");
+    let out = p.command(Some(env!("CARGO_BIN_EXE_warmcc")), "-");
+    assert!(out.stdout == p.read("p.o"));
+}
+
+#[test]
+fn a_header_that_does_not_compile_alone_is_left_out() {
+    let mut p = Project::new("open", &[], HEADER);
+    p.write("sub dir/open.h", "extern \"C\" {\n");
+    p.includes = "#include \"h.h\"\n#include \"open.h\"";
+    p.body("int a; }");
+    p.warmcc();
+    p.body("int b; }");
+    p.warmcc();
+    assert_eq!(p.wait_for_builds(1), "partial, up to #include \"open.h\"");
+    p.assert_warm_and_same("int g() { return f(); } }");
+}

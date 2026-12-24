@@ -33,8 +33,18 @@ pub struct Entry {
 pub struct Header {
     pub path: String,
     pub stamp: Option<String>,
-    pub system: bool,
+    pub kind: Kind,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    User,
+    System,
+    /// Not for the depfile: a compiler configuration file, or a path that must stay absent.
+    Unlisted,
+}
+
+const KINDS: [(Kind, &str); 3] = [(Kind::User, "user"), (Kind::System, "system"), (Kind::Unlisted, "unlisted")];
 
 impl Entry {
     pub fn is_fresh(&self) -> bool {
@@ -42,7 +52,7 @@ impl Entry {
     }
 
     pub fn header_paths(&self, with_system: bool) -> Vec<String> {
-        let listed = self.headers.iter().filter(|h| h.stamp.is_some() && (with_system || !h.system));
+        let listed = self.headers.iter().filter(|h| h.kind == Kind::User || (with_system && h.kind == Kind::System));
         listed.map(|h| h.path.clone()).collect()
     }
 }
@@ -68,8 +78,9 @@ impl Cache {
         let (preamble_len, dir) = (len.parse().ok()?, Some(dir).filter(|d| !d.is_empty()).map(PathBuf::from));
         let header = |line: &str| {
             let mut fields = line.splitn(3, '\t');
-            let (system, stamp, path) = (fields.next()? == "system", fields.next()?, fields.next()?.to_owned());
-            Some(Header { path, stamp: Some(stamp.to_owned()).filter(|s| !s.is_empty()), system })
+            let (name, stamp, path) = (fields.next()?, fields.next()?, fields.next()?.to_owned());
+            let kind = KINDS.iter().find(|(_, n)| *n == name)?.0;
+            Some(Header { path, stamp: Some(stamp.to_owned()).filter(|s| !s.is_empty()), kind })
         };
         let headers = lines.map(header).collect::<Option<_>>()?;
         Some(Entry { dir, preamble_len, headers })
@@ -80,7 +91,7 @@ impl Cache {
         let dir = entry.dir.as_deref().unwrap_or(Path::new(""));
         let mut text = format!("{}\t{}\n", entry.preamble_len, dir.display());
         for h in &entry.headers {
-            let kind = if h.system { "system" } else { "user" };
+            let kind = KINDS.iter().find(|(k, _)| *k == h.kind).map_or("", |(_, name)| name);
             text += &format!("{kind}\t{}\t{}\n", h.stamp.as_deref().unwrap_or(""), h.path);
         }
         self.write("entries", key, &text)?;
@@ -97,13 +108,17 @@ impl Cache {
         }
     }
 
-    /// Stops using a preamble until its headers change. One whose files have gone is just forgotten.
-    pub fn refuse(&self, key: &str) {
-        match self.load(key) {
-            Some(Entry { dir: Some(dir), preamble_len, headers }) if dir.join("p.pch").exists() => {
-                let _ = self.store(key, &Entry { dir: None, preamble_len, headers });
-            }
-            _ => drop(fs::remove_file(self.root.join("entries").join(key))),
+    pub fn pch_root(&self) -> PathBuf {
+        self.root.join("pch")
+    }
+
+    /// Stops using the preamble in `failed` until its headers change. One whose files have gone is just forgotten.
+    pub fn refuse(&self, key: &str, failed: &Path) {
+        let Some(entry) = self.load(key).filter(|e| e.dir.as_deref() == Some(failed)) else { return };
+        if failed.join("p.pch").exists() {
+            let _ = self.store(key, &Entry { dir: None, ..entry });
+        } else {
+            let _ = fs::remove_file(self.root.join("entries").join(key));
         }
     }
 

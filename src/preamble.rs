@@ -5,12 +5,17 @@
 pub fn scan(src: &[u8]) -> Vec<usize> {
     let (mut pos, mut depth, mut included, mut cuts) = (0, 0usize, false, Vec::new());
     while let Some(start) = skip_blank(src, pos) {
+        let blank_from = pos;
         pos = start;
         if src.get(pos) != Some(&b'#') {
             break;
         }
         let end = directive_end(src, pos);
         let line = &src[pos..end];
+        // A trigraph for a backslash may or may not continue the line, depending on the flags.
+        if src[blank_from..end].windows(3).any(|w| w == b"??/") {
+            break;
+        }
         let name = directive_name(line);
         match name {
             b"include" => included = true,
@@ -72,8 +77,8 @@ fn line_end(src: &[u8], mut pos: usize) -> usize {
 }
 
 fn continued(src: &[u8], newline: usize) -> bool {
-    let before = src[..newline].strip_suffix(b"\r").unwrap_or(&src[..newline]);
-    before.last() == Some(&b'\\')
+    // Clang allows blanks between the backslash and the newline.
+    src[..newline].trim_ascii_end().last() == Some(&b'\\')
 }
 
 fn directive_end(src: &[u8], mut pos: usize) -> usize {
