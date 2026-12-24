@@ -35,19 +35,28 @@ Time to recompile one file after a small edit, debug build:
 |---|---|---|---|
 | Abseil | 2.9x | 60 of 60 files | 3.8x |
 | spdlog | 2.0x | 56 of 56 files | |
-| Catch2 | 1.9x | 60 of 60 files | |
 | DuckDB | 1.9x | 59 of 59 files | 3.3x |
+| Catch2 | 1.8x | 60 of 60 files | |
 | RocksDB | 1.7x | 46 of 46 files | 2.0x |
+| yaml-cpp | 1.6x | 56 of 56 files | |
+| Taskflow | 1.6x | 32 of 32 files | |
+| EnTT | 1.5x | 60 of 60 files | |
+| GLM | 1.4x | 38 of 38 files | |
 | fmt | 1.3x | 29 of 29 files | |
+| range-v3 | 1.3x | 51 of 51 files | |
 | simdjson | 1.3x | 49 of 49 files | |
 | nlohmann/json | 1.1x | 58 of 58 files | |
+| CLI11 | none | 1 of 1 file | |
 
-warmcc saves the time spent reading headers. Files that spend their time on their own templates, like the tests of the
-last three, gain little. Optimized builds also gain less: 2.4x on Abseil, 1.4x on DuckDB.
+warmcc saves the time spent reading headers. Files that spend their time on their own templates gain little. Optimized
+builds also gain less: 2.6x on Abseil, 1.5x on DuckDB.
 
 Up to 60 files were tried per project. Those not counted above had headers warmcc would not reuse, so they compiled at
-normal speed, or did not compile on their own. All 359 of Abseil's tests pass when every file is built from warm
-headers, in either mode.
+normal speed, or did not compile on their own. CLI11 gains nothing because its headers create global objects, which
+[Clang would initialize in the wrong order](docs/clang-init-order.md). All 359 of Abseil's tests pass when every file is
+built from warm headers, in either mode.
+
+**Tip:** a header that warmcc refuses also blocks the ones after it, so include it last. `warmcc --stats` names it.
 
 `warmcc --stats` shows what it did for your project, and why any files were not sped up.
 

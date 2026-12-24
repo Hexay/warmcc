@@ -32,6 +32,9 @@ block was at fault and is not used again until a header changes.
 may then fail to link. warmcc remembers these names from each normal compile. If a warm compile makes a new one, the
 normal compile runs too; if that spells it differently, the headers are not reused again until they change.
 
+**Header names.** Clang stores the header `inc/./a.h` as `/project/inc/a.h`. That would show in messages, and in what
+`assert` and `std::source_location` report from templates. warmcc puts the original names back.
+
 ## Commands
 
 `warmcc --stats` shows how many compiles were warm, the time saved, and why the others were not. `warmcc --clear`
@@ -67,8 +70,10 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 - With `-g`, headers beside the source can be listed under another directory entry. Clang builds that record their
   command line, such as Debian's Clang 18, record warmcc's extra arguments too.
 - Compiler-made names of file-local lambdas can be numbered differently.
-- Clang can repeat an "In file included from" line that it would otherwise leave out, and notes can show
-  a header's absolute path. Quoted source lines have fewer colours.
+- Quoted source lines in messages have fewer colours. Some warnings about templates, such as `-Wunsafe-buffer-usage`,
+  can come in another order.
+- With `-Weverything` or `-Wunused-macros`, headers after the source file's first `#define` are not reused. `-g3` and a
+  few other flags turn warmcc off: see `src/args.rs`.
 - A source that mentions a macro its headers mark with `#pragma clang deprecated` or `final` compiles normally. If only
   a header included later uses the macro, its warning is lost.
 - Headers that define ordinary functions, such as `-inl.h` files, are often refused: Clang emits those functions in
