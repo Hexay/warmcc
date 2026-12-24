@@ -8,8 +8,19 @@ machine code out.
 
 ## Use it
 
+Download it for Linux (swap `x86_64` for `aarch64` on ARM):
+
 ```sh
-cargo install --git https://github.com/Hexay/warmcc
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/Hexay/warmcc/releases/latest/download/warmcc-x86_64-unknown-linux-musl.tar.gz | tar -xz -C ~/.local/bin
+```
+
+On macOS the names end in `aarch64-apple-darwin` (Apple silicon) or `x86_64-apple-darwin` (Intel). With Rust, you can
+run `cargo install --git https://github.com/Hexay/warmcc` instead.
+
+Then, with `warmcc` on your `PATH`:
+
+```sh
 cmake -B build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_COMPILER_LAUNCHER=warmcc
 ```
 
