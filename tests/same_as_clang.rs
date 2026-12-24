@@ -188,3 +188,36 @@ fn a_new_file_that_changes_what_a_header_finds_is_noticed() {
         p.assert_same_object();
     }
 }
+
+#[test]
+fn flags_hidden_in_a_compiled_wrapper_are_noticed() {
+    let p = Project::new("wrapper", &[], "inline int v() { return V; }\n");
+    // Passes everything on to clang++, with one more argument that it reads from a file.
+    p.write(
+        "wrap.cc",
+        "#include <fstream>\n#include <string>\n#include <unistd.h>\n#include <vector>\n\
+         int main(int, char** v) { std::ifstream f(\"flag\"); std::string s; f >> s; std::vector<char*> a;\n\
+         a.push_back((char*)\"clang++\"); a.push_back(&s[0]); while (*++v) a.push_back(*v); a.push_back(nullptr);\n\
+         return execvp(\"clang++\", a.data()); }\n",
+    );
+    let clang =
+        |args: &[&str]| assert!(Command::new("clang++").args(args).current_dir(&p.dir).status().unwrap().success());
+    clang(&["wrap.cc", "-o", "wrap"]);
+    let compile = |body: &str| {
+        p.body(body);
+        let mut c = Command::new(env!("CARGO_BIN_EXE_warmcc"));
+        c.args(["./wrap", "-c", "sub dir/a.cc", "-o", "w.o"]).current_dir(&p.dir);
+        c.env("WARMCC_DIR", p.dir.join("cache")).env("WARMCC_LOG", p.dir.join("log"));
+        assert!(c.status().unwrap().success());
+        String::from_utf8(p.read("log")).unwrap().lines().last().unwrap().split('\t').next().unwrap().to_owned()
+    };
+    p.write("flag", "-DV=1");
+    compile("int a;");
+    compile("int b;");
+    assert_eq!(p.wait_for_builds(1), "done");
+    assert_eq!(compile("int g() { return v(); }"), "warm");
+    p.write("flag", "-DV=2");
+    compile("int g() { return v(); }");
+    clang(&["-DV=2", "-c", "sub dir/a.cc", "-o", "p.o"]);
+    assert!(p.read("w.o") == p.read("p.o"));
+}

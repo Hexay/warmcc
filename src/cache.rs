@@ -26,6 +26,8 @@ pub struct Entry {
     pub dir: Option<PathBuf>,
     /// How much of the source the PCH in `dir` replaces.
     pub preamble_len: usize,
+    /// Identifies the command that clang's driver ran; see `plan`.
+    pub plan: String,
     pub headers: Vec<Header>,
 }
 
@@ -80,7 +82,8 @@ impl Cache {
     pub fn load(&self, key: &str) -> Option<Entry> {
         let text = fs::read_to_string(self.root.join("entries").join(key)).ok()?;
         let mut lines = text.lines();
-        let (len, dir) = lines.next()?.split_once('\t')?;
+        let mut first = lines.next()?.splitn(3, '\t');
+        let (len, plan, dir) = (first.next()?, first.next()?.to_owned(), first.next()?);
         let (preamble_len, dir) = (len.parse().ok()?, Some(dir).filter(|d| !d.is_empty()).map(PathBuf::from));
         let header = |line: &str| {
             let mut fields = line.splitn(3, '\t');
@@ -89,13 +92,13 @@ impl Cache {
             Some(Header { path, stamp: Some(stamp.to_owned()).filter(|s| !s.is_empty()), kind })
         };
         let headers = lines.map(header).collect::<Option<_>>()?;
-        Some(Entry { dir, preamble_len, headers })
+        Some(Entry { dir, preamble_len, plan, headers })
     }
 
     pub fn store(&self, key: &str, entry: &Entry) -> io::Result<()> {
         let old = self.load(key).and_then(|e| e.dir);
         let dir = entry.dir.as_deref().unwrap_or(Path::new(""));
-        let mut text = format!("{}\t{}\n", entry.preamble_len, dir.display());
+        let mut text = format!("{}\t{}\t{}\n", entry.preamble_len, entry.plan, dir.display());
         for h in &entry.headers {
             let kind = KINDS.iter().find(|(k, _)| *k == h.kind).map_or("", |(_, name)| name);
             text += &format!("{kind}\t{}\t{}\n", h.stamp.as_deref().unwrap_or(""), h.path);

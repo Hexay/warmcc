@@ -60,13 +60,6 @@ fn plain(path: &Path) -> &Path {
     if path == Path::new(".") { Path::new("") } else { deps::name_of(path).map_or(path, Path::new) }
 }
 
-/// The directory of a GCC installation's versions, if one is in use. Clang picks the newest, so a new one matters.
-pub fn gcc_versions(directories: &[PathBuf]) -> Option<String> {
-    let used = directories.iter().filter_map(|d| d.to_str()).find(|d| d.contains("/lib/gcc/"))?;
-    let (before, after) = used.split_once("/lib/gcc/")?;
-    Some(format!("{before}/lib/gcc/{}", after.split('/').next()?))
-}
-
 /// The outermost part of a path that does not exist.
 fn missing_part(path: &Path) -> Option<String> {
     let missing = path.ancestors().take_while(|p| !p.as_os_str().is_empty() && !p.exists()).last();
@@ -79,6 +72,8 @@ fn missing_part(path: &Path) -> Option<String> {
 pub struct Consulted {
     pub absent: BTreeSet<String>,
     pub present: BTreeSet<String>,
+    /// A question about a name that could not be worked out.
+    pub unclear: bool,
 }
 
 impl Consulted {
@@ -91,6 +86,15 @@ impl Consulted {
         let mut out = Self::default();
         for (beside, text) in &texts {
             out.scan(text, beside, directories, &asking);
+        }
+        for (beside, text) in texts.iter().skip(1).step_by(2) {
+            for name in text.lines().flat_map(macros_asked_about) {
+                let meanings: Vec<_> = texts.iter().flat_map(|(_, t)| definitions(t, name)).collect();
+                out.unclear |= meanings.is_empty() || meanings.iter().any(|m| header_name(m).is_none());
+                for meaning in meanings {
+                    out.scan(&format!("__has_include({meaning})\n"), beside, directories, &asking);
+                }
+            }
         }
         out
     }
@@ -113,6 +117,27 @@ impl Consulted {
             }
         }
     }
+}
+
+/// `NAME` in `#if __has_include(NAME)`. In a `#define` it would be a parameter.
+fn macros_asked_about(line: &str) -> Vec<&str> {
+    let directive = line.trim_start().strip_prefix('#').unwrap_or_default().trim_start();
+    if !directive.starts_with("if") && !directive.starts_with("elif") {
+        return Vec::new();
+    }
+    let asked = directive.split("__has_include").skip(1).filter_map(|r| {
+        let r = r.strip_prefix("_next").unwrap_or(r).trim_start().strip_prefix('(')?.trim_start();
+        let len = r.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+        (len > 0).then(|| &r[..len])
+    });
+    asked.collect()
+}
+
+/// What a macro without parameters is defined as, everywhere it is.
+fn definitions<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    let define =
+        |l: &'a str| l.trim_start().strip_prefix('#')?.trim_start().strip_prefix("define ")?.strip_prefix(name);
+    text.lines().filter_map(define).filter(|rest| rest.starts_with(' ')).map(str::trim).collect()
 }
 
 /// The macro that a line defines in terms of `__has_include`.
@@ -149,16 +174,20 @@ mod tests {
     }
 
     #[test]
+    fn works_out_names_made_by_macros() {
+        let ask = |text: &str| Consulted::new(&[("src".into(), text.to_owned())], &["src".into()]);
+        let known = ask("#define NAME \"no/a.h\"\n#if defined(X) && __has_include(NAME)\n");
+        assert!(known.absent.contains("src/no") && !known.unclear);
+        assert!(ask("#if __has_include(NAME)\n").unclear);
+        assert!(ask("#define NAME MAKE(x)\n#elif __has_include(NAME)\n").unclear);
+        assert!(!ask("#define HAS(x) __has_include(x)\n#ifdef __has_include\n// __has_include(it)\n").unclear);
+    }
+
+    #[test]
     fn sees_through_the_ways_to_write_a_directory() {
         let dirs = ["./gone", "./src", "."].map(PathBuf::from);
         assert!(shadows(["src/main.rs"].into_iter(), &dirs).contains("./gone"));
         assert!(shadows(["Cargo.toml"].into_iter(), &dirs).contains("./src/Cargo.toml"));
-    }
-
-    #[test]
-    fn finds_the_gcc_versions() {
-        let dirs = ["/usr/bin/../lib/gcc/x86_64-linux-gnu/15/../../../../include/c++/15".into()];
-        assert_eq!(gcc_versions(&dirs).unwrap(), "/usr/bin/../lib/gcc/x86_64-linux-gnu");
     }
 
     #[test]

@@ -39,7 +39,7 @@ const KNOWN_PREFIXES: &str = "-D -U -I -F -isystem -iquote -idirafter -O -W -g -
 const REFUSED_PREFIXES: &str = "-Wp, -Wunused-macros -Weverything -Wmax-tokens -Winclude-next-absolute-path -fmodule \
     -fcxx-modules -fpch -fprebuilt-module -fprofile-arcs -ftest-coverage -fcoverage-mapping -fsyntax-only -fdebug-macro \
     -fcrash -ftime- -fsave- -foptimization-record -fstack-usage -fplugin -fpass-plugin -fproc-stat-report -fdump \
-    -fdiagnostics-format -fembed-bitcode -frecord- -fworking-directory -fdebug-compilation-dir \
+    -fdiagnostics-format -fembed-bitcode -fopenacc -fdiagnostics-show-hotness -frecord- -fworking-directory -fdebug-compilation-dir \
     -ffile-compilation-dir -gen-reproducer -gmodules -g3 -ggdb3 -grecord";
 
 const SOURCE_EXTENSIONS: &[&str] = &["cc", "cpp", "cxx", "c++", "cp", "C", "CPP"];

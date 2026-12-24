@@ -11,6 +11,9 @@ unoptimised LLVM IR must be identical. Headers are also refused if they use the 
 state that a precompiled header loses, such as an unmatched `push_macro`. If the check fails, warmcc looks for the
 longest run of includes that passes.
 
+**The real command.** Before each reuse, warmcc asks Clang's driver which command it would run (`-###`, about 8 ms).
+Flags from configuration files and compiler wrappers, and the standard library that was picked, must be the same too.
+
 **Paths.** The block is precompiled from a file that only exists in a Clang file overlay, beside the source. Quoted
 includes, messages, `__FILE__` and `__BASE_FILE__` therefore come out as they would without warmcc.
 
@@ -65,9 +68,6 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
   a header included later uses the macro, its warning is lost.
 - If a build rewrites a header every time, even one only named in `__has_include`, files that depend on it never stay
   fast.
-- A new file that a header looks for under a name made by a macro, as in `__has_include(NAME)`, is not noticed.
-- A Clang configuration file is noticed when it changes or appears beside the compiler, but not when it first appears
-  in a system or home directory. Compiler wrappers that are programs, not scripts, may hide flags in the same way.
 
 ## Prior art
 

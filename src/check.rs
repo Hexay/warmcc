@@ -1,9 +1,10 @@
 //! Precompiling a preamble and proving that using it changes nothing. See docs/design.md.
 
 use crate::cache::{ANY, Entry, Header, Kind};
+use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::normalised;
-use crate::warm::{Job, find_compiler, instantiates_early, warm_flags};
+use crate::warm::{Job, instantiates_early, warm_flags};
 use crate::{args, deps, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -26,27 +27,6 @@ fn if_ok(out: Output) -> Option<Output> {
 /// As C++ and as YAML.
 fn quoted(path: &str) -> String {
     format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-/// The one compiler command in the output of `clang -###`.
-fn driver_command(plan: &str) -> Option<Vec<String>> {
-    let mut commands = plan.lines().filter(|l| l.contains("\"-cc1\""));
-    let line = commands.next().filter(|_| commands.next().is_none())?;
-    let (mut words, mut quoted, mut chars) = (Vec::new(), false, line.chars());
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                if quoted {
-                    words.push(String::new());
-                }
-            }
-            '\\' if quoted => words.last_mut()?.push(chars.next()?),
-            c if quoted => words.last_mut()?.push(c),
-            _ => {}
-        }
-    }
-    Some(words)
 }
 
 impl Job {
@@ -82,18 +62,14 @@ impl Job {
         headers.extend(consulted.absent.into_iter().map(|path| Header { path, stamp: None, kind: Kind::Unlisted }));
         let included: HashSet<_> = headers.iter().map(|h| h.path.clone()).collect();
         consulted.present.retain(|p| !included.contains(p));
-        // A new configuration file beside the compiler changes the directory.
-        let beside = find_compiler(&self.compile.compiler).and_then(|c| Some(c.parent()?.to_str()?.to_owned()));
+        // A new or changed configuration file shows in the plan.
         let configured = search.config_files.iter().any(|f| !args::is_plain_config(Path::new(f)));
-        let usable = usable && !configured;
+        let plan = self.plan().filter(|p| !p.hides_flags());
+        let usable = usable && !configured && !consulted.unclear && plan.is_some();
         let present = consulted.present.into_iter();
         headers.extend(present.map(|path| Header { path, stamp: Some(ANY.into()), kind: Kind::Unlisted }));
-        let gcc = search::gcc_versions(&search.directories);
-        for path in search.config_files.into_iter().chain(beside).chain(gcc) {
-            let stamp = deps::stamp(Path::new(&path));
-            headers.push(Header { path, stamp, kind: Kind::Unlisted });
-        }
-        Ok(Entry { dir: usable.then(|| dir.to_owned()), preamble_len: len, headers })
+        let plan = plan.map(|p| p.id()).unwrap_or_default();
+        Ok(Entry { dir: usable.then(|| dir.to_owned()), preamble_len: len, plan, headers })
     }
 
     /// Clang must believe the preamble lies beside the source, or it would look for headers in the wrong place, and
@@ -117,14 +93,11 @@ impl Job {
         c.args(self.forced_includes()).args(["-Qunused-arguments", "-fcolor-diagnostics"]);
         c.args(instantiates_early().then_some("-fpch-instantiate-templates"));
         c.arg("-ivfsoverlay").arg(overlay);
-        c.args(["-###", "-x", "c++-header", "-o"]).arg(dir.join("p.pch")).arg(&self.compile.source);
+        c.args(["-x", "c++-header", "-o"]).arg(dir.join("p.pch")).arg(&self.compile.source);
         // The driver rejects an input that only the overlay has, so take its command and change the input.
-        let plan = c.output()?;
-        let mut command = driver_command(&String::from_utf8_lossy(&plan.stderr)).unwrap_or_default();
-        if command.pop().as_deref() != Some(source) {
-            return Err(io::Error::other("compiler command not understood"));
-        }
-        let out = Command::new(&command[0]).args(&command[1..]).arg(name).stdin(Stdio::null()).output()?;
+        let command = Plan::ask(&mut c).and_then(|p| p.with_input(source, &name));
+        let mut command = command.ok_or_else(|| io::Error::other("compiler command not understood"))?;
+        let out = command.stdin(Stdio::null()).output()?;
         fs::write(dir.join("warnings"), &out.stderr)?;
         // A byte order mark would move the columns that these warnings name.
         let moved = self.source.starts_with(BYTE_ORDER_MARK) && !out.stderr.is_empty();
@@ -186,6 +159,14 @@ impl Job {
         Ok(pushed.iter().all(|m| said.contains(&format!("could not pop '{m}'"))))
     }
 
+    fn plan(&self) -> Option<Plan> {
+        Plan::ask(self.clang().args(["-x", "c++", "-c", "-o", "/dev/null"]).arg(&self.compile.source))
+    }
+
+    pub fn plan_id(&self) -> String {
+        self.plan().filter(|p| !p.hides_flags()).map(|p| p.id()).unwrap_or_default()
+    }
+
     fn clang(&self) -> Command {
         self.clang_with(self.compile.shared.iter())
     }
@@ -211,17 +192,5 @@ impl Job {
         remap.push(text);
         let source = self.compile.source.clone().into();
         ["-Xclang".into(), "-remap-file".into(), "-Xclang".into(), remap, source]
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::driver_command;
-
-    #[test]
-    fn reads_the_drivers_command() {
-        let plan = "clang version 21\n \"/b/clang\" \"-cc1\" \"-D\" \"A=\\\"x y\\\"\" \"\" \"my dir/a.cc\"\n";
-        assert_eq!(driver_command(plan).unwrap(), ["/b/clang", "-cc1", "-D", "A=\"x y\"", "", "my dir/a.cc"]);
-        assert!(driver_command(&format!("{plan}{plan}")).is_none());
     }
 }
