@@ -2,12 +2,20 @@
 //! remembers the source text most recently compiled.
 
 use crate::deps;
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const RECENT: Duration = Duration::from_secs(4 * 3600);
+const ABANDONED: Duration = Duration::from_secs(30 * 24 * 3600);
+const PARTS: [&str; 5] = ["entries", "pch", "last", "slots", "compilers"];
+
+fn older_than(path: &Path, age: Duration) -> bool {
+    let modified = fs::metadata(path).and_then(|m| m.modified());
+    modified.is_ok_and(|t| t.elapsed().is_ok_and(|e| e > age))
+}
 
 pub struct Cache {
     pub root: PathBuf,
@@ -47,7 +55,7 @@ impl Cache {
             .or_else(|| from("XDG_CACHE_HOME", "warmcc"))
             .or_else(|| from("HOME", ".cache/warmcc"))
             .ok_or_else(|| io::Error::other("no cache directory"))?;
-        for sub in ["entries", "pch", "last", "slots", "compilers"] {
+        for sub in PARTS {
             fs::create_dir_all(root.join(sub))?;
         }
         Ok(Self { root: root.canonicalize()? })
@@ -89,6 +97,39 @@ impl Cache {
         }
     }
 
+    /// Stops using a preamble until its headers change. One whose files have gone is just forgotten.
+    pub fn refuse(&self, key: &str) {
+        match self.load(key) {
+            Some(Entry { dir: Some(dir), preamble_len, headers }) if dir.join("p.pch").exists() => {
+                let _ = self.store(key, &Entry { dir: None, preamble_len, headers });
+            }
+            _ => drop(fs::remove_file(self.root.join("entries").join(key))),
+        }
+    }
+
+    /// Number of warm files and the bytes they take.
+    pub fn usage(&self) -> (usize, u64) {
+        let dirs = self.names("entries").into_iter().filter_map(|k| self.load(&k)?.dir);
+        let sizes = dirs.map(|d| fs::metadata(d.join("p.pch")).map_or(0, |m| m.len()));
+        sizes.fold((0, 0), |(n, total), size| (n + 1, total + size))
+    }
+
+    /// Deletes everything warmcc made, and nothing else that may be in the directory.
+    pub fn clear(&self) -> io::Result<()> {
+        for part in PARTS {
+            fs::remove_dir_all(self.root.join(part))?;
+        }
+        for file in ["history", "history.old"] {
+            let _ = fs::remove_file(self.root.join(file));
+        }
+        Ok(())
+    }
+
+    fn names(&self, part: &str) -> Vec<String> {
+        let files = fs::read_dir(self.root.join(part)).into_iter().flatten().flatten();
+        files.filter_map(|e| e.file_name().into_string().ok()).filter(|n| !n.starts_with('.')).collect()
+    }
+
     pub fn new_pch_dir(&self, key: &str) -> io::Result<PathBuf> {
         let dir = self.root.join("pch").join(format!("{key}.{}", std::process::id()));
         fs::create_dir_all(&dir)?;
@@ -115,8 +156,7 @@ impl Cache {
 
     /// True if a warm compile used or built this entry in the last few hours.
     pub fn used_recently(&self, key: &str) -> bool {
-        let used = fs::metadata(self.root.join("entries").join(key)).and_then(|m| m.modified());
-        used.is_ok_and(|t| t.elapsed().is_ok_and(|age| age < RECENT))
+        !older_than(&self.root.join("entries").join(key), RECENT)
     }
 
     /// Limits background builds across all processes to `WARMCC_JOBS`. Released when the file is dropped.
@@ -134,15 +174,24 @@ impl Cache {
         fs::rename(tmp, self.root.join(sub).join(name))
     }
 
+    /// Removes records nobody has used for a month, and preambles whose build or replacement was interrupted.
+    fn sweep(&self) {
+        for part in ["entries", "last"] {
+            let old = self.names(part).into_iter().map(|n| self.root.join(part).join(n));
+            old.filter(|p| older_than(p, ABANDONED)).for_each(|p| drop(fs::remove_file(p)));
+        }
+        let used: HashSet<_> = self.names("entries").iter().filter_map(|k| self.load(k)?.dir).collect();
+        let dirs = self.names("pch").into_iter().map(|n| self.root.join("pch").join(n));
+        dirs.filter(|d| !used.contains(d) && older_than(d, RECENT)).for_each(|d| drop(fs::remove_dir_all(d)));
+    }
+
     /// Drops the least recently used preambles until the cache fits `WARMCC_MAX_GB` (default 10).
     fn evict(&self, keep: &str) -> io::Result<()> {
         let max_gb = std::env::var("WARMCC_MAX_GB").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(10.0);
         let mut left = (max_gb * 1e9) as u64;
-        let mut entries: Vec<_> = fs::read_dir(self.root.join("entries"))?
-            .flatten()
-            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.file_name().into_string().ok()?)))
-            .filter(|(_, name)| !name.starts_with('.'))
-            .collect();
+        self.sweep();
+        let used = |name: &str| fs::metadata(self.root.join("entries").join(name)).and_then(|m| m.modified()).ok();
+        let mut entries: Vec<_> = self.names("entries").into_iter().filter_map(|n| Some((used(&n)?, n))).collect();
         entries.sort_by_key(|e| std::cmp::Reverse((e.1 == keep, e.0)));
         for (_, name) in entries {
             let Some(dir) = self.load(&name).and_then(|e| e.dir) else { continue };

@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+#[derive(Default)]
 pub struct Compile {
     pub compiler: PathBuf,
     pub source: PathBuf,
@@ -10,102 +11,51 @@ pub struct Compile {
     pub phony_deps: bool,
     /// `-MD` rather than `-MMD`.
     pub system_deps: bool,
-    /// Every argument that can affect parsing: no input, output, `-c` or dependency flags.
+    /// Every argument that can affect parsing: no input, output, `-c`, `-include` or dependency flags.
     pub shared: Vec<String>,
-    /// The original arguments, untouched.
-    pub original: Vec<OsString>,
+    /// Headers named by `-include`, which come before the source's own.
+    pub forced_includes: Vec<String>,
+    /// The original arguments without `-include`, for a compile whose PCH already holds those headers.
+    pub without_forced: Vec<OsString>,
 }
 
-const TAKES_VALUE: &[&str] = &[
-    "-I",
-    "-D",
-    "-U",
-    "-L",
-    "-F",
-    "-isystem",
-    "-iquote",
-    "-idirafter",
-    "-isysroot",
-    "-iprefix",
-    "-iwithprefix",
-    "-iwithprefixbefore",
-    "-iframework",
-    "-target",
-    "--sysroot",
-    "-Xclang",
-    "-Xpreprocessor",
-    "-Xassembler",
-    "-Xlinker",
-    "-mllvm",
-    "--param",
-    "-stdlib++-isystem",
-    "-cxx-isystem",
-    "-resource-dir",
-];
+/// Reasons that say the command is not a C++ compile at all.
+pub const NOT_A_COMPILE: &str = "not a compile";
+pub const NOT_CPP: &str = "not C++";
 
-const REFUSED_PREFIXES: &[&str] = &[
-    "@",
-    "-include",
-    "-imacros",
-    "-x",
-    "-E",
-    "-S",
-    "-arch",
-    "-MJ",
-    "-fmodule",
-    "-fcxx-modules",
-    "-fpch",
-    "-emit-pch",
-    "-fprebuilt-module",
-    "--analyze",
-    "--precompile",
-    "-save-temps",
-    "--save-temps",
-    "--coverage",
-    "-fprofile-arcs",
-    "-ftest-coverage",
-    "-fcoverage-mapping",
-    "-fsyntax-only",
-    "-fdebug-macro",
-    "-gmodules",
-    "-g3",
-    "-ggdb3",
-    "-ivfsoverlay",
-    "-preamble",
-    "-fcrash",
-    "-ftime-trace",
-    "-ftime-report",
-    "-H",
-    "--serialize-diagnostics",
-    "-###",
-];
+const TAKES_VALUE: &str = "-I -D -U -L -F -isystem -iquote -idirafter -isysroot -iprefix -iwithprefix \
+    -iwithprefixbefore -iframework -target --sysroot -Xclang -Xpreprocessor -Xassembler -Xlinker -mllvm --param \
+    -stdlib++-isystem -cxx-isystem -resource-dir -arch";
 
-const SOURCE_EXTENSIONS: &[&str] = &["cc", "cpp", "cxx", "c++", "C"];
+const REFUSED_PREFIXES: &str = "@ -include -imacros -x -E -S -Wp, -fmodule -fcxx-modules -fpch -emit-pch \
+    -fprebuilt-module --analyze --precompile -save-temps --save-temps --coverage -fprofile-arcs -ftest-coverage \
+    -fcoverage-mapping -fsyntax-only -fdebug-macro -gmodules -g3 -ggdb3 -ivfsoverlay -preamble -fcrash -ftime-trace \
+    -ftime-report -H --serialize-diagnostics -###";
+
+const SOURCE_EXTENSIONS: &[&str] = &["cc", "cpp", "cxx", "c++", "cp", "C", "CPP"];
 
 /// `Err` carries the reason the command must run unmodified.
 pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
-    let (compiler, original) = argv.split_first().ok_or("no compiler given")?;
-    let mut out = Compile {
-        compiler: compiler.into(),
-        source: PathBuf::new(),
-        depfile: None,
-        phony_deps: false,
-        system_deps: false,
-        shared: Vec::new(),
-        original: original.to_vec(),
-    };
-    let (mut compile_only, mut has_output, mut wants_deps) = (false, false, false);
-    let mut sources = Vec::new();
-    let mut it = original.iter().map(|a| a.to_str().ok_or("non-UTF-8 argument"));
+    let (compiler, args) = argv.split_first().ok_or(NOT_A_COMPILE)?;
+    if !args.iter().any(|a| a == "-c") {
+        return Err(NOT_A_COMPILE.into());
+    }
+    let mut out = Compile { compiler: compiler.into(), ..Default::default() };
+    let (mut wants_deps, mut is_cpp, mut archs) = (false, false, 0);
+    let (mut output, mut sources, mut refused) = (None, Vec::new(), None);
+    let mut it = args.iter().map(|a| a.to_str().ok_or("non-UTF-8 argument"));
     while let Some(arg) = it.next() {
         let arg = arg?;
         let mut value = || it.next().ok_or("missing argument value")?;
+        if arg == "-include" {
+            out.forced_includes.push(value()?.to_owned());
+            continue;
+        }
+        out.without_forced.push(arg.into());
+        let mut value = || value().inspect(|v| out.without_forced.push(v.into()));
         match arg {
-            "-c" => compile_only = true,
-            "-o" => {
-                value()?;
-                has_output = true;
-            }
+            "-c" | "--" => {}
+            "-o" => output = Some(PathBuf::from(value()?)),
             "-MF" => out.depfile = Some(value()?.into()),
             "-MT" | "-MQ" => drop(value()?),
             "-MD" | "-MMD" => {
@@ -113,33 +63,51 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
                 out.system_deps |= arg == "-MD";
             }
             "-MP" => out.phony_deps = true,
-            "--" => {}
-            _ if arg.starts_with("-M") || REFUSED_PREFIXES.iter().any(|p| arg.starts_with(p)) => {
-                return Err(format!("flag {arg}"));
-            }
-            _ if TAKES_VALUE.contains(&arg) => {
+            "-x" => match value()? {
+                "c++" => is_cpp = true,
+                _ => return Err(NOT_CPP.into()),
+            },
+            _ if is_empty_module_map(arg) => {}
+            _ if TAKES_VALUE.split(' ').any(|t| t == arg) => {
                 let v = value()?;
-                if arg == "-Xclang" && (v.contains("pch") || v.contains("module") || v.contains("include")) {
-                    return Err(format!("flag -Xclang {v}"));
+                if arg == "-Xclang" && ["pch", "module", "include"].iter().any(|w| v.contains(w)) {
+                    refused = refused.or(Some(format!("flag -Xclang {v}")));
                 }
+                archs += usize::from(arg == "-arch");
                 out.shared.extend([arg.to_owned(), v.to_owned()]);
+            }
+            _ if arg.starts_with("-M") || REFUSED_PREFIXES.split(' ').any(|p| arg.starts_with(p)) => {
+                refused = refused.or(Some(format!("flag {}", arg.split(['=', '/']).next().unwrap_or(arg))));
             }
             _ if arg.starts_with('-') && arg.len() > 1 => out.shared.push(arg.to_owned()),
             _ => sources.push(PathBuf::from(arg)),
         }
     }
-    if !compile_only || !has_output {
-        return Err("not a -c -o compile".into());
-    }
-    if wants_deps != out.depfile.is_some() {
-        return Err("-MD and -MF not used together".into());
-    }
     let [source] = <[PathBuf; 1]>::try_from(sources).map_err(|s| format!("{} inputs", s.len()))?;
-    if !has_cpp_extension(&source) {
-        return Err("not a C++ source".into());
+    if !is_cpp && !has_cpp_extension(&source) {
+        return Err(NOT_CPP.into());
+    }
+    if archs > 1 {
+        refused = Some("several -arch flags".into());
+    }
+    if let Some(why) = refused {
+        return Err(why);
+    }
+    if !wants_deps {
+        out.depfile = None;
+    } else if out.depfile.is_none() {
+        // Clang's own default.
+        let object = output.or_else(|| source.file_name().map(PathBuf::from)).ok_or("no output name")?;
+        out.depfile = Some(object.with_extension("d"));
     }
     out.source = source;
     Ok(out)
+}
+
+/// CMake passes `@<object>.modmap` to every C++20 compile; it is empty unless the file uses modules.
+fn is_empty_module_map(arg: &str) -> bool {
+    let path = arg.strip_prefix('@').filter(|p| p.ends_with(".modmap"));
+    path.and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|text| text.trim().is_empty())
 }
 
 fn has_cpp_extension(p: &Path) -> bool {
@@ -163,20 +131,36 @@ mod tests {
     }
 
     #[test]
+    fn names_the_depfile_as_clang_does() {
+        let depfile = |s: &str| p(s).unwrap().depfile;
+        assert_eq!(depfile("clang++ -MMD -MP -c src/a.cc -o out/a.o"), Some("out/a.d".into()));
+        assert_eq!(depfile("clang++ -MMD -c src/a.cc"), Some("a.d".into()));
+        assert_eq!(depfile("clang++ -MF x.d -c src/a.cc"), None);
+    }
+
+    #[test]
+    fn separates_forced_includes() {
+        let c = p("clang++ -include config.h -Wall -x c++ -c a.inc -o a.o").unwrap();
+        assert_eq!((c.forced_includes, c.shared), (vec!["config.h".to_owned()], vec!["-Wall".to_owned()]));
+        assert_eq!(c.without_forced, ["-Wall", "-x", "c++", "-c", "a.inc", "-o", "a.o"].map(OsString::from));
+    }
+
+    #[test]
     fn refuses_everything_else() {
-        for s in [
-            "clang++ a.o -o a",
-            "clang++ -c a.cc b.cc -o x",
-            "clang++ -c a.c -o a.o",
-            "clang++ -E -c a.cc -o a.o",
-            "clang++ -include x.h -c a.cc -o a.o",
-            "clang++ @a.rsp -c a.cc -o a.o",
-            "clang++ -MD -c a.cc -o a.o",
-            "clang++ -Xclang -include-pch -Xclang p -c a.cc -o a.o",
-            "clang++ -c a.cc",
-            "clang++ -c a.cc -o",
+        for (s, why) in [
+            ("clang++ a.o -o a", NOT_A_COMPILE),
+            ("clang++ -c a.c -o a.o", NOT_CPP),
+            ("clang++ -x c -c a.cc -o a.o", NOT_CPP),
+            ("clang++ -c a.cc b.cc", "2 inputs"),
+            ("clang++ -E -c a.cc -o a.o", "flag -E"),
+            ("clang++ -imacros x.h -c a.cc -o a.o", "2 inputs"),
+            ("clang++ @a.rsp -c a.cc -o a.o", "flag @a.rsp"),
+            ("clang++ @missing.modmap -c a.cc -o a.o", "flag @missing.modmap"),
+            ("clang++ -arch arm64 -arch x86_64 -c a.cc -o a.o", "several -arch flags"),
+            ("clang++ -Xclang -include-pch -Xclang p -c a.cc -o a.o", "flag -Xclang -include-pch"),
+            ("clang++ -c a.cc -o", "missing argument value"),
         ] {
-            assert!(p(s).is_err(), "{s}");
+            assert_eq!(p(s).err().as_deref(), Some(why), "{s}");
         }
     }
 }

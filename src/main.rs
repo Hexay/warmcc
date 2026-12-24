@@ -3,54 +3,91 @@
 mod args;
 mod cache;
 mod deps;
+mod history;
 mod preamble;
 mod search;
 mod warm;
 
+use args::Compile;
 use cache::Cache;
 use std::ffi::OsString;
-use std::io::Write;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use warm::Job;
 
+const HELP: &str = "\
+Faster C++ rebuilds with the Clang you already have.
+
+  warmcc clang++ <arguments>   compile, reusing parsed headers when it is safe
+  warmcc --stats               show what warmcc has done
+  warmcc --clear               delete the cache
+  warmcc --version
+
+With CMake: -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_COMPILER_LAUNCHER=warmcc
+";
+
+/// Set for the detached process that prepares a preamble.
 const BUILD_ONLY: &str = "WARMCC_INTERNAL_BUILD";
+
+const WARM_FAILED: &str = "warm compile failed";
 
 fn main() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if argv.is_empty() {
-        eprintln!("usage: warmcc clang++ <compile arguments>\n\nCMake: -DCMAKE_CXX_COMPILER_LAUNCHER=warmcc");
-        return ExitCode::from(2);
-    }
-    let started = Instant::now();
-    if std::env::var_os(BUILD_ONLY).is_some() {
-        let built = prepare(&argv).and_then(|(cache, job)| {
-            let _slot = cache.build_slot().ok_or("busy")?;
-            job.build(&cache).map_err(|e| e.to_string())
-        });
-        log(&argv, "build", &built.unwrap_or_else(|e| e), started);
-        return ExitCode::SUCCESS;
-    }
-    match try_warm(&argv) {
-        Ok(()) => {
-            log(&argv, "warm", "", started);
-            ExitCode::SUCCESS
+    let build_only = std::env::var_os(BUILD_ONLY).is_some();
+    match argv.first().and_then(|a| a.to_str()) {
+        None if argv.is_empty() => {
+            eprint!("{HELP}");
+            return ExitCode::from(2);
         }
-        Err(reason) => {
-            log(&argv, "plain", &reason, started);
-            let error = Command::new(&argv[0]).args(&argv[1..]).exec();
-            eprintln!("warmcc: cannot run {:?}: {error}", argv[0]);
-            ExitCode::from(127)
+        Some("--help" | "-h") => return say(Ok(HELP.into())),
+        Some("--version" | "-V") => return say(Ok(format!("warmcc {}\n", env!("CARGO_PKG_VERSION")))),
+        Some("--stats") => return say(Cache::open().map(|c| history::summary(&c))),
+        Some("--clear") => return say(Cache::open().and_then(|c| c.clear()).map(|()| "cache cleared\n".into())),
+        _ => {}
+    }
+    if std::env::var_os("WARMCC_DISABLE").is_some() {
+        return run_unmodified(&argv);
+    }
+    let prepared = match args::parse(&argv) {
+        Ok(compile) => prepare(compile),
+        Err(why) if why == args::NOT_A_COMPILE || why == args::NOT_CPP => return run_unmodified(&argv),
+        Err(why) => Err(why),
+    };
+    match prepared {
+        Ok((cache, job)) if build_only => build(&cache, &job),
+        Ok((cache, job)) => compile(&argv, &cache, &job),
+        Err(_) if build_only => ExitCode::SUCCESS,
+        Err(why) => {
+            // The compiler replaces this process, so there is no time to report.
+            history::record(Cache::open().ok().as_ref(), "skipped", &why, Path::new(""), Duration::ZERO);
+            run_unmodified(&argv)
         }
     }
 }
 
-fn prepare(argv: &[OsString]) -> Result<(Cache, Job), String> {
-    if std::env::var_os("WARMCC_DISABLE").is_some() {
-        return Err("disabled".into());
+fn say(text: std::io::Result<String>) -> ExitCode {
+    match text {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("warmcc: {e}");
+            ExitCode::FAILURE
+        }
     }
-    let compile = args::parse(argv)?;
+}
+
+/// Becomes the compiler. Only returns if it cannot be started.
+fn run_unmodified(argv: &[OsString]) -> ExitCode {
+    let error = Command::new(&argv[0]).args(&argv[1..]).exec();
+    eprintln!("warmcc: cannot run {:?}: {error}", argv[0]);
+    ExitCode::from(127)
+}
+
+fn prepare(compile: Compile) -> Result<(Cache, Job), String> {
     let compiler = warm::find_compiler(&compile.compiler).ok_or("compiler not found")?;
     let id = format!("{compiler:?} {}", deps::stamp(&compiler).ok_or("compiler not readable")?);
     let cache = Cache::open().map_err(|e| e.to_string())?;
@@ -59,13 +96,42 @@ fn prepare(argv: &[OsString]) -> Result<(Cache, Job), String> {
         Some(String::from_utf8_lossy(&out.stdout).contains("clang version"))
     });
     if !is_clang {
-        return Err("not clang".into());
+        return Err("compiler is not clang".into());
     }
     Ok((cache, Job::new(compile, &id)?))
 }
 
-fn try_warm(argv: &[OsString]) -> Result<(), String> {
-    let (cache, job) = prepare(argv)?;
+fn build(cache: &Cache, job: &Job) -> ExitCode {
+    let started = Instant::now();
+    let slot = cache.build_slot().ok_or("busy".to_owned());
+    let outcome = slot.and_then(|_slot| job.build(cache).map_err(|e| e.to_string()));
+    history::record(Some(cache), "build", &outcome.unwrap_or_else(|e| e), &job.compile.source, started.elapsed());
+    ExitCode::SUCCESS
+}
+
+fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
+    let started = Instant::now();
+    let Err(why) = try_warm(argv, cache, job) else {
+        history::record(Some(cache), "warm", "", &job.compile.source, started.elapsed());
+        return ExitCode::SUCCESS;
+    };
+    let started = Instant::now();
+    let status = match Command::new(&argv[0]).args(&argv[1..]).status() {
+        Ok(status) => status,
+        Err(e) => {
+            eprintln!("warmcc: cannot run {:?}: {e}", argv[0]);
+            return ExitCode::from(127);
+        }
+    };
+    history::record(Some(cache), "plain", why, &job.compile.source, started.elapsed());
+    if status.success() && why == WARM_FAILED {
+        // The preamble is at fault, not the code, so it would fail again on every edit.
+        cache.refuse(&job.key);
+    }
+    ExitCode::from(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8)
+}
+
+fn try_warm(argv: &[OsString], cache: &Cache, job: &Job) -> Result<(), &'static str> {
     let edited = cache.source_was_edited(&job.file_key, &warm::hash(&[&job.source]));
     let entry = cache.load(&job.key);
     let header_changed = entry.as_ref().is_some_and(|e| !e.is_fresh());
@@ -75,15 +141,11 @@ fn try_warm(argv: &[OsString]) -> Result<(), String> {
         if warming {
             build_in_background(argv);
         }
-        return Err(if warming { "cold, warming" } else { "cold" }.into());
+        return Err(if warming { "cold, warming" } else { "cold" });
     };
-    let Some(dir) = &entry.dir else { return Err("headers refused".into()) };
+    let dir = entry.dir.as_ref().ok_or("headers refused")?;
     cache.touch(&job.key);
-    match job.compile_warm(&cache, &entry, dir) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err("warm compile failed, retrying".into()),
-        Err(e) => Err(e.to_string()),
-    }
+    if job.compile_warm(cache, &entry, dir).unwrap_or(false) { Ok(()) } else { Err(WARM_FAILED) }
 }
 
 /// Detached with no inherited pipes, so the build tool does not wait for it.
@@ -98,14 +160,4 @@ fn build_in_background(argv: &[OsString]) {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn();
-}
-
-/// One line per decision, appended to `$WARMCC_LOG` if set.
-fn log(argv: &[OsString], what: &str, why: &str, started: Instant) {
-    let Some(path) = std::env::var_os("WARMCC_LOG") else { return };
-    let source = args::parse(argv).map(|c| c.source.display().to_string()).unwrap_or_default();
-    let line = format!("{what}\t{}\t{why}\t{source}\n", started.elapsed().as_millis());
-    if let Ok(mut f) = std::fs::File::options().create(true).append(true).open(path) {
-        let _ = f.write_all(line.as_bytes());
-    }
 }

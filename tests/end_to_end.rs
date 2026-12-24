@@ -139,7 +139,7 @@ fn errors_look_exactly_like_clangs() {
     p.warm_up();
     p.body("int g() { return nope; }");
     let (what, why, out) = p.warmcc();
-    assert_eq!((what.as_str(), why.as_str()), ("plain", "warm compile failed, retrying"));
+    assert_eq!((what.as_str(), why.as_str()), ("plain", "warm compile failed"));
     let plain = p.command(None, "p.o");
     assert_eq!((out.status.code(), out.stderr), (plain.status.code(), plain.stderr));
 }
@@ -247,4 +247,77 @@ fn a_full_cache_drops_the_oldest_preamble() {
     p.write("sub dir/a.cc", "#include \"h.h\"\nint still_warm;\n");
     assert_eq!(p.warmcc().0, "warm");
     p.assert_same_object();
+}
+
+#[test]
+fn common_build_system_flags_stay_warm() {
+    let cases: [(&str, &[&'static str]); 6] = [
+        ("modmap", &["-std=c++20", "@a.o.modmap"]),
+        ("forced", &["-O0", "-include", "config.h"]),
+        ("language", &["-O0", "-x", "c++"]),
+        ("sanitizers", &["-O1", "-fsanitize=address,undefined"]),
+        ("lto", &["-O2", "-flto=thin"]),
+        ("hardened", &["-O2", "-fPIC", "-fvisibility=hidden", "-ffunction-sections", "-fno-exceptions", "-fno-rtti"]),
+    ];
+    for (name, flags) in cases {
+        let p = Project::new(name, flags, HEADER);
+        p.write("a.o.modmap", "");
+        p.write("config.h", "#define CONFIGURED 1\n#include <string>\n");
+        p.warm_up();
+        p.body("std::string g() { return std::to_string(f()); }");
+        assert_eq!(p.warmcc().0, "warm", "{name}");
+        p.assert_same_object();
+    }
+}
+
+#[test]
+fn a_preamble_that_stops_working_is_dropped() {
+    let p = Project::new("broken", &["-O0"], HEADER);
+    p.warm_up();
+    let pch = fs::read_dir(p.dir.join("cache/pch")).unwrap().next().unwrap().unwrap().path().join("p.pch");
+    fs::write(&pch, "not a precompiled header").unwrap();
+    p.body("int g() { return f(); }");
+    let (_, why, out) = p.warmcc();
+    assert_eq!((why.as_str(), out.status.success(), out.stderr.is_empty()), ("warm compile failed", true, true));
+    p.body("int g() { return f() + 1; }");
+    assert_eq!(p.warmcc().1, "headers refused");
+    p.assert_same_object();
+}
+
+#[test]
+fn simultaneous_compiles_do_not_disturb_each_other() {
+    let p = Project::new("race", &["-O0"], HEADER);
+    p.warm_up();
+    std::thread::scope(|s| {
+        for i in 0..8 {
+            let p = &p;
+            s.spawn(move || {
+                let object = format!("r{i}.o");
+                let out = p.command(Some(env!("CARGO_BIN_EXE_warmcc")), &object);
+                assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+            });
+        }
+    });
+    p.command(None, "p.o");
+    for i in 0..8 {
+        assert!(fs::read(p.dir.join(format!("r{i}.o"))).unwrap() == fs::read(p.dir.join("p.o")).unwrap());
+    }
+}
+
+#[test]
+fn stats_and_clear_work() {
+    let p = Project::new("stats", &["-O0"], HEADER);
+    p.warm_up();
+    p.body("int g;");
+    p.warmcc();
+    let run = |flag: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_warmcc"));
+        String::from_utf8(c.arg(flag).env("WARMCC_DIR", p.dir.join("cache")).output().unwrap().stdout).unwrap()
+    };
+    let stats = run("--stats");
+    assert!(stats.contains("1 files warm") && stats.contains("1 warm,") && stats.contains("2 normal,"), "{stats}");
+    assert_eq!(run("--clear"), "cache cleared\n");
+    assert!(run("--stats").contains("0 files warm"));
+    p.body("int h;");
+    assert_eq!(p.warmcc().1, "cold");
 }

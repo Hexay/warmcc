@@ -55,15 +55,20 @@ pub fn hash(parts: &[&[u8]]) -> String {
 impl Job {
     pub fn new(compile: Compile, compiler_id: &str) -> Result<Self, String> {
         let source = fs::read(&compile.source).map_err(|e| e.to_string())?;
+        // Otherwise it is found through the search path, which clang_elsewhere changes.
+        if !compile.forced_includes.iter().all(|f| Path::new(f).is_file()) {
+            return Err("-include header not in the build directory".into());
+        }
         let cuts = crate::preamble::scan(&source);
         let full_len = *cuts.last().ok_or("no usable preamble")?;
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let env: Vec<_> = KEYED_ENV.iter().map(|v| format!("{v}={:?}", std::env::var_os(v))).collect();
         let context = format!(
-            "{}\n{compiler_id}\n{:?}\n{cwd:?}\n{:?}\n{env:?}\n{}",
+            "{}\n{compiler_id}\n{:?}\n{cwd:?}\n{:?}\n{:?}\n{env:?}\n{}",
             env!("CARGO_PKG_VERSION"),
             compile.compiler,
             compile.shared,
+            compile.forced_includes,
             instantiates_early()
         );
         let file_key = hash(&[context.as_bytes(), compile.source.as_os_str().as_encoded_bytes()]);
@@ -117,6 +122,7 @@ impl Job {
         fs::write(&header, &self.source[..len])?;
         let built = self
             .clang_elsewhere()
+            .args(self.forced_includes())
             .args(instantiates_early().then_some("-fpch-instantiate-templates"))
             .args(["-x", "c++-header", "-MD", "-MF"])
             .args([&depfile, &header])
@@ -158,7 +164,14 @@ impl Job {
         let contains = |text: &[u8], needle: &[u8]| text.windows(needle.len()).any(|w| w == needle);
         // -w would silence -Wdate-time whatever the order.
         let mut cold = self.clang_with(self.compile.shared.iter().filter(|a| *a != "-w"));
-        cold.args(["-Wno-everything", "-Wno-error", "-Wsystem-headers", "-Wdate-time", "-MMD", "-MF"]);
+        cold.args(self.forced_includes()).args([
+            "-Wno-everything",
+            "-Wno-error",
+            "-Wsystem-headers",
+            "-Wdate-time",
+            "-MMD",
+            "-MF",
+        ]);
         let cold = run(cold.arg(dir.join("user.d")))?;
         let warm = run(self.clang_elsewhere().args(warm_flags(dir, len)).arg("-w"))?.stdout;
         let starts_nothing = || !contains(&warm, b"@llvm.global_ctors") && !contains(&warm, b"@__tls_init");
@@ -169,6 +182,10 @@ impl Job {
     /// The compiler with this job's flags, for a file that lives in the cache but includes as if beside the source.
     fn clang_elsewhere(&self) -> Command {
         self.clang_with(self.compile.shared.iter())
+    }
+
+    fn forced_includes(&self) -> impl Iterator<Item = &str> {
+        self.compile.forced_includes.iter().flat_map(|f| ["-include", f])
     }
 
     fn clang_with<'a>(&self, flags: impl Iterator<Item = &'a String>) -> Command {
@@ -187,7 +204,7 @@ impl Job {
         if io::stderr().is_terminal() {
             c.arg("-fcolor-diagnostics");
         }
-        let out = c.args(&self.compile.original).output()?;
+        let out = c.args(&self.compile.without_forced).output()?;
         if !out.status.success() {
             return Ok(false);
         }
