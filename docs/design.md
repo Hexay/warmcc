@@ -13,8 +13,16 @@ looks for the longest run of includes that passes.
 **After a header edit.** Files that depend on it compile normally once. Those you worked on in the last four hours are
 warmed again in the background.
 
-**What is left alone.** Anything that is not one C++ file compiled with `-c` and `-o`: linking, C, modules,
-`-include`, coverage, existing precompiled headers. These commands run unmodified.
+**What is left alone.** Anything that is not one C++ file compiled with `-c`: linking, C, modules, coverage, existing
+precompiled headers. These commands run unmodified.
+
+**When something breaks.** If a warm compile fails, the original command runs. If that one succeeds, the precompiled
+block was at fault and is not used again until a header changes.
+
+## Commands
+
+`warmcc --stats` shows how many compiles were warm, the time saved, and why the others were not. `warmcc --clear`
+deletes the cache.
 
 ## Settings
 
@@ -29,7 +37,8 @@ warmed again in the background.
 
 ## Known gaps
 
-- With `-g`, unused declarations from headers are missing from the debug info, as with any Clang PCH.
+- With `-g`, a few types that nothing refers to are missing from the debug info, as with any Clang PCH. Functions and
+  the types they use are all there; `tools/debug_info.py` compares two object files.
 - A new file that turns a failed `__has_include` into a successful one is not noticed.
 - A new header that shadows an existing one is noticed in the include search path and beside the source file, but not
   beside another header.
