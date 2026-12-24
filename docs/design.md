@@ -78,8 +78,8 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 - Compiler-made names of file-local lambdas can be numbered differently.
 - Quoted source lines in messages have fewer colours. Some warnings about templates, such as `-Wunsafe-buffer-usage`,
   can come in another order.
-- With `-Weverything` or `-Wunused-macros`, headers after the source file's first `#define` are not reused. `-g3` and a
-  few other flags turn warmcc off: see `src/args.rs`.
+- With `-Weverything` or `-Wunused-macros`, headers after the source file's first `#define` are not reused.
+  `-fdebug-macro` and a few other flags turn warmcc off: see `src/args.rs`.
 - A source that mentions a macro its headers mark with `#pragma clang deprecated` or `final` compiles normally. If only
   a header included later uses the macro, its warning is lost.
 - Headers that define ordinary functions, such as `-inl.h` files, are often refused: Clang emits those functions in

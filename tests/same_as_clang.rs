@@ -22,10 +22,12 @@ fn debug_info_and_paths_match() {
     // No standard headers: clang leaves their unused declarations out of the debug info, see docs/design.md.
     let header = "inline const char* base() { return __BASE_FILE__; }\nstruct T { int x; };\n";
     // Debian's Clang 18 records its command line, where warmcc's own arguments would show.
-    let mut p = Project::new("paths", &["-g", "-gno-record-command-line"], header);
-    p.includes = "#include \"h.h\"";
-    p.warm_up();
-    p.assert_warm_and_same("T t; const char* g() { return base(); }");
+    for level in ["-g", "-g3"] {
+        let mut p = Project::new(&format!("paths{level}"), &[level, "-gno-record-command-line"], header);
+        p.includes = "#include \"h.h\"";
+        p.warm_up();
+        p.assert_warm_and_same("T t; const char* g() { return base(); }");
+    }
 }
 
 #[test]
@@ -191,7 +193,7 @@ fn a_new_file_that_changes_what_a_header_finds_is_noticed() {
 
 #[test]
 fn flags_hidden_in_a_compiled_wrapper_are_noticed() {
-    let p = Project::new("wrapper", &[], "inline int v() { return V; }\n");
+    let p = Project::new("wrapper", &[], "#ifndef V\n#define V 3\n#endif\ninline int v() { return V; }\n");
     // Passes everything on to clang++, with one more argument that it reads from a file.
     p.write(
         "wrap.cc",
@@ -220,6 +222,13 @@ fn flags_hidden_in_a_compiled_wrapper_are_noticed() {
     compile("int g() { return v(); }");
     clang(&["-DV=2", "-c", "sub dir/a.cc", "-o", "p.o"]);
     assert!(p.read("w.o") == p.read("p.o"));
+
+    // Records the macros, which clang does not do for those in a precompiled header.
+    p.write("flag", "-fdebug-macro");
+    compile("int c;");
+    compile("int d;");
+    assert_ne!(p.wait_for_builds(2), "done");
+    assert_eq!(compile("int g() { return v(); }"), "plain");
 }
 
 #[test]

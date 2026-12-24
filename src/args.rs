@@ -41,7 +41,7 @@ const REFUSED_PREFIXES: &str = "-Wp, -Wmax-tokens -Winclude-next-absolute-path -
     -fcxx-modules -fpch -fprebuilt-module -fprofile-arcs -ftest-coverage -fcoverage-mapping -fsyntax-only -fdebug-macro \
     -fcrash -ftime- -fsave- -foptimization-record -fstack-usage -fplugin -fpass-plugin -fproc-stat-report -fdump \
     -fdiagnostics-format -fembed-bitcode -fopenacc -fdiagnostics-show-hotness -frecord- -fworking-directory -fdebug-compilation-dir \
-    -ffile-compilation-dir -gen-reproducer -gmodules -g3 -ggdb3 -grecord";
+    -ffile-compilation-dir -gen-reproducer -gmodules -grecord";
 
 /// These warn about macros that the source file itself defines, which a precompiled header forgets.
 const WARNS_ABOUT_MACROS: &str = "-Wunused-macros -Weverything";

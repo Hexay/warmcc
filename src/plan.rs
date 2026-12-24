@@ -13,6 +13,7 @@ const HIDDEN: &[&str] = &[
     "-header-include-file",
     "-MP",
     "-include-pch",
+    "-debug-info-macro",
     "-fmodules",
     "-Wunused-macros",
     "-Weverything",
@@ -70,6 +71,13 @@ fn driver_command(plan: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_recorded_macros() {
+        let plan = Plan(vec!["-debug-info-macro".into()]);
+        assert!(plan.hides_flags(&["-g3".into()]));
+        assert!(!Plan(vec!["-debug-info-kind=constructor".into()]).hides_flags(&[]));
+    }
 
     #[test]
     fn reads_the_drivers_command() {

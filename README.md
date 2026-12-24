@@ -57,13 +57,12 @@ Time to recompile one file after a small edit, debug build:
 | nlohmann/json | 1.1x | 58 of 58 files | |
 | CLI11 | none | 1 of 1 file | |
 
-\* Optimized build. Godot and kakoune were built with `-g`: their own `-g3` turns warmcc off. LLVM and OpenCV were built
-without their own precompiled headers, which also turn it off.
+\* Optimized build. LLVM and OpenCV were built without their own precompiled headers, which turn warmcc off.
 
 warmcc saves the time spent reading headers. Files that spend their time on their own templates gain little. Optimized
 builds also gain less: 2.6x on Abseil, 1.5x on DuckDB.
 
-Up to 60 files were tried per project. Those not counted above had headers warmcc would not reuse, so they compiled at
+Up to 60 files were tried per project, and 100 for LLVM. Those not counted above had headers warmcc would not reuse, so they compiled at
 normal speed, or did not compile on their own. CLI11 gains nothing because its headers create global objects, which
 [Clang would initialize in the wrong order](docs/clang-init-order.md). All 359 of Abseil's tests pass when every file is
 built from warm headers, in either mode.
