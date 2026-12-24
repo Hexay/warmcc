@@ -30,7 +30,13 @@ block was at fault and is not used again until a header changes.
 **Template names.** Clang puts some template expressions into symbol names as they were written: `is<T>` or
 `detail::is<T>`. If headers write the same one both ways, a precompiled header can change which is used, and another file
 may then fail to link. warmcc remembers these names from each normal compile. If a warm compile makes a new one, the
-normal compile runs too; if that spells it differently, the headers are not reused again until they change.
+normal compile runs too; if that spells it differently, the headers are not reused again until they change. The same goes
+for lambdas in inline functions, which may or may not carry the function's ABI tag. The first use of a library function
+that holds one, such as `std::to_string`, therefore costs a normal compile.
+
+**Second names.** If the rest of a file includes an already loaded header by another path, such as `nnue/../types.h`,
+Clang can forget its include guard and report the second name. warmcc then compiles normally. Most such files would have
+been fine, but there is no cheap way to tell.
 
 **Header names.** Clang stores the header `inc/./a.h` as `/project/inc/a.h`. That would show in messages, and in what
 `assert` and `std::source_location` report from templates. warmcc puts the original names back.

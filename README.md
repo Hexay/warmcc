@@ -34,19 +34,26 @@ Time to recompile one file after a small edit, debug build:
 | Project | Speedup | Same code as plain Clang | Fast mode |
 |---|---|---|---|
 | Abseil | 2.9x | 60 of 60 files | 3.8x |
+| Stockfish\* | 2.3x | 10 of 10 files | |
 | spdlog | 2.0x | 56 of 56 files | |
-| DuckDB | 1.9x | 59 of 59 files | 3.3x |
-| Catch2 | 1.8x | 60 of 60 files | |
+| Catch2 | 1.9x | 60 of 60 files | |
+| DuckDB | 1.9x | 58 of 58 files | 3.3x |
+| kakoune | 1.8x | 58 of 58 files | |
 | RocksDB | 1.7x | 46 of 46 files | 2.0x |
-| yaml-cpp | 1.6x | 56 of 56 files | |
+| btop | 1.6x | 5 of 5 files | |
 | Taskflow | 1.6x | 32 of 32 files | |
+| yaml-cpp | 1.6x | 56 of 56 files | |
 | EnTT | 1.5x | 60 of 60 files | |
-| GLM | 1.4x | 38 of 38 files | |
+| GLM | 1.5x | 37 of 37 files | |
 | fmt | 1.3x | 29 of 29 files | |
+| JsonCpp\* | 1.3x | 5 of 5 files | |
 | range-v3 | 1.3x | 51 of 51 files | |
 | simdjson | 1.3x | 49 of 49 files | |
+| toml++\* | 1.2x | 46 of 46 files | |
 | nlohmann/json | 1.1x | 58 of 58 files | |
 | CLI11 | none | 1 of 1 file | |
+
+\* Optimized build. kakoune was built with `-g`: its own `-g3` turns warmcc off.
 
 warmcc saves the time spent reading headers. Files that spend their time on their own templates gain little. Optimized
 builds also gain less: 2.6x on Abseil, 1.5x on DuckDB.
@@ -70,7 +77,7 @@ warmcc is built to give up rather than guess:
 
 - Every header is checked on every compile. If one changed, the normal compile runs.
 - Each set of headers is compiled both ways and compared before it is used.
-- Template names that a normal compile has not shown yet are checked with one.
+- Symbol names that Clang might write differently are checked against a normal compile.
 - If anything fails or looks unusual, your original command runs.
 
 That comparison exists for a reason: Clang's own precompiled headers can
