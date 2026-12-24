@@ -3,7 +3,7 @@
 //! Clang stores `inc/./a.h` as `/project/inc/a.h`. That shows in messages, and in what `__builtin_FILE()` gives inside
 //! a template, which `assert` and `std::source_location` use. Both are put back to the name clang first used.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -60,18 +60,32 @@ impl Paths {
 
     /// Whether an object holds a stored name after all, as UndefinedBehaviorSanitizer makes it.
     pub fn remain_in(&self, object: &[u8]) -> bool {
+        let lengths: BTreeSet<_> = self.0.keys().map(String::len).collect();
+        let Some((first, last)) = self.0.keys().next().zip(self.0.keys().next_back()) else { return false };
+        // Names are sorted, so what the first and last share, all share.
+        let shared = first.bytes().zip(last.bytes()).take_while(|(a, b)| a == b).count();
+        let stored = |name: &[u8]| std::str::from_utf8(name).is_ok_and(|n| self.0.contains_key(n));
         let slashes = object.iter().enumerate().filter(|(_, b)| **b == b'/').map(|(i, _)| &object[i..]);
-        let mut slashes = slashes.filter(|_| !self.is_empty());
-        slashes.any(|rest| self.0.keys().any(|stored| rest.starts_with(stored.as_bytes())))
+        let mut near = slashes.filter(|rest| rest.starts_with(&first.as_bytes()[..shared]));
+        near.any(|rest| lengths.iter().any(|&n| rest.get(..n).is_some_and(stored)))
     }
 
     /// Puts the original names back into clang's messages, where a line number follows each.
     pub fn restore(&self, messages: Vec<u8>) -> Vec<u8> {
-        let Ok(mut text) = String::from_utf8(messages.clone()) else { return messages };
-        for (stored, name) in self.0.iter().filter(|(s, _)| messages.windows(s.len()).any(|w| w == s.as_bytes())) {
-            text = text.replace(&format!("{stored}:"), &format!("{name}:"));
+        let longest = self.0.keys().map(String::len).max().unwrap_or(0);
+        let Some(text) = std::str::from_utf8(&messages).ok().filter(|_| longest > 0) else { return messages };
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.find('/') {
+            out += &rest[..at];
+            rest = &rest[at..];
+            let ends = rest.bytes().take(longest + 1).enumerate().filter(|(_, b)| *b == b':').map(|(i, _)| i);
+            let found = ends.filter_map(|end| Some((end, self.0.get(&rest[..end])?))).next();
+            let (len, name) = found.map_or((1, "/"), |(end, name)| (end, name));
+            out += name;
+            rest = &rest[len..];
         }
-        text.into_bytes()
+        (out + rest).into_bytes()
     }
 }
 

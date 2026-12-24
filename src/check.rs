@@ -6,7 +6,7 @@ use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::{is_word, normalised};
 use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{args, child, deps, fields, pragmas, search};
+use crate::{args, attributes, child, deps, fields, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -51,7 +51,7 @@ impl Job {
             && self.names_can_be_kept(dir, &text)?
             && self.precompile(dir, preamble)?
             && self.behaves_the_same(dir, len)?
-            && self.macros_are_kept(dir, preamble, &paths)?
+            && self.marks_are_kept(dir, preamble, &text, &paths)?
             && self.fields_are_kept(dir, preamble, &text, &paths)?;
         let plan = self.plan().filter(|p| !p.hides_flags(&self.compile.shared));
         // A file that came or went meanwhile may have been seen by some of these steps only.
@@ -59,6 +59,10 @@ impl Job {
             return Err(io::Error::other("header changed during build"));
         }
         let user: HashSet<_> = deps::read(&dir.join("user.d")).unwrap_or_default().into_iter().collect();
+        // It appeared after clang listed the headers, in front of one of them.
+        if user.iter().any(|h| Some(h.as_str()) != source && !paths.contains(h)) {
+            return Err(io::Error::other("header appeared during build"));
+        }
         for h in inputs.headers.iter_mut().filter(|h| h.kind == Kind::System && user.contains(&h.path)) {
             h.kind = Kind::User;
         }
@@ -138,8 +142,9 @@ impl Job {
     }
 
     /// Looks for the macro pragmas that neither preprocessed text nor a PCH shows. Leaves the macros that clang warns
-    /// about when they are used in `marked`.
-    fn macros_are_kept(&self, dir: &Path, preamble: &[u8], headers: &[String]) -> io::Result<bool> {
+    /// about when they are used in `marked`, with the sections of functions.
+    fn marks_are_kept(&self, dir: &Path, preamble: &[u8], preprocessed: &str, headers: &[String]) -> io::Result<bool> {
+        let Some(sections) = attributes::function_sections(preprocessed) else { return Ok(false) };
         let (mut pushed, mut marked, mut texts) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
         for path in headers {
             let text = normalised(&fs::read(path)?);
@@ -151,6 +156,7 @@ impl Job {
             }
         }
         pragmas::add_users(&texts, &mut marked);
+        marked.extend(sections);
         fs::write(dir.join("marked"), marked.into_iter().collect::<Vec<_>>().join("\n"))?;
         if pushed.is_empty() {
             return Ok(true);

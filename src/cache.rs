@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 const RECENT: Duration = Duration::from_secs(4 * 3600);
 const ABANDONED: Duration = Duration::from_secs(30 * 24 * 3600);
-const PARTS: [&str; 6] = ["entries", "pch", "last", "names", "slots", "compilers"];
+const PARTS: [&str; 7] = ["entries", "pch", "last", "names", "slots", "compilers", "discarded"];
 
 fn older_than(path: &Path, age: Duration) -> bool {
     let modified = fs::metadata(path).and_then(|m| m.modified());
@@ -202,6 +202,17 @@ impl Cache {
         })
     }
 
+    /// Number of warm compiles in a row that were in vain.
+    pub fn discarded(&self, key: &str) -> u32 {
+        fs::read_to_string(self.root.join("discarded").join(key)).ok().and_then(|n| n.parse().ok()).unwrap_or(0)
+    }
+
+    pub fn set_discarded(&self, key: &str, count: u32) {
+        if self.discarded(key) != count {
+            let _ = self.write("discarded", key, &count.to_string());
+        }
+    }
+
     /// The libraries beside a compiler that hold most of it, found once for each compiler.
     pub fn compiler_libraries(&self, compiler_key: &str, compiler: &Path) -> Vec<PathBuf> {
         let name = format!("{compiler_key}.libraries");
@@ -243,7 +254,7 @@ impl Cache {
 
     /// Removes records nobody has used for a month, and preambles whose build or replacement was interrupted.
     fn sweep(&self) {
-        for part in ["entries", "last", "names"] {
+        for part in ["entries", "last", "names", "discarded"] {
             let old = self.names(part).into_iter().map(|n| self.root.join(part).join(n));
             old.filter(|p| older_than(p, ABANDONED)).for_each(|p| drop(fs::remove_file(p)));
         }

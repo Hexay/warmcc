@@ -115,7 +115,7 @@ fn only_the_annotate_attribute_is_refused() {
 fn a_deprecated_macro_inside_another_still_warns() {
     let p = project("deprecated", &["-Werror"], "#define OLD 1\n#pragma clang deprecated(OLD)\n#define USES OLD\n");
     p.warm_up();
-    assert_plain_and_same(&p, "int g = USES;", "uses a macro that a header deprecates");
+    assert_plain_and_same(&p, "int g = USES;", "uses a name that a header marks");
 }
 
 #[test]

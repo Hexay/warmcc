@@ -53,6 +53,13 @@ would read differently together with the source's own, the file is compiled norm
 **Stopping.** If warmcc is told to stop, or is killed on Linux, it stops Clang too and ends the same way. An object
 written afterwards would look finished to the next `make`.
 
+**Attributes.** A precompiled header forgets which sections can be written, so headers that put a variable in a named
+`section` are refused, as are constants tagged with `type_tag_for_datatype`. A function may have a section, but a source
+that names the same one is compiled normally.
+
+**Discarded results.** If the precompiled headers worked but the result could not be used three times in a row, warmcc
+only tries again on every eighth compile, until it works or a header changes.
+
 **Header names.** Clang stores the header `inc/./a.h` as `/project/inc/a.h`. That would show in messages, and in what
 `assert` and `std::source_location` report from templates. warmcc puts the original names back. If a header is included under two names and it is not clear
 which one counts, it is not reused. Since Clang 23 this is more common, as in some files of GLM.
@@ -103,6 +110,7 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
   a header included later uses the macro, its warning is lost.
 - A private field that becomes unused gets no warning if something else of the same name is still used in that file, or if
   the class's functions are defined by a macro or through another name for the class.
+- With `-g`, a template that takes a lambda from a header has the header's absolute path in its name.
 - If a source reads itself with `#embed __FILE__`, its second entry in the dependency file is missing.
 - Headers that define ordinary functions, such as `-inl.h` files, are often refused: Clang emits those functions in
   another order from a precompiled header.

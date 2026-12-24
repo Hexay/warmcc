@@ -1,6 +1,7 @@
 //! `warmcc clang++ <args>`: runs the compile, skipping header parsing when it safely can. See docs/design.md.
 
 mod args;
+mod attributes;
 mod cache;
 mod check;
 mod child;
@@ -132,6 +133,7 @@ fn build(cache: &Cache, job: &Job) -> ExitCode {
     let started = Instant::now();
     let slot = cache.build_slot().ok_or("busy".to_owned());
     let outcome = slot.and_then(|_slot| job.build(cache).map_err(|e| e.to_string()));
+    cache.set_discarded(&job.key, 0);
     history::record(Some(cache), "build", &outcome.unwrap_or_else(|e| e), &job.compile.source, started.elapsed());
     ExitCode::SUCCESS
 }
@@ -139,14 +141,20 @@ fn build(cache: &Cache, job: &Job) -> ExitCode {
 fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
     let started = Instant::now();
     let entry = cache.load(&job.key);
+    let object = &job.compile.object;
+    let before = deps::stamp(object);
     let Err(why) = try_warm(argv, cache, job, entry.as_ref()) else {
         history::record(Some(cache), "warm", "", &job.compile.source, started.elapsed());
         return ExitCode::SUCCESS;
     };
-    let object = || names::in_object(&job.compile.object);
-    let warm_names = (why == warm::NEW_NAMES).then(object).flatten();
+    let warm_names = (why == warm::NEW_NAMES).then(|| names::in_object(object)).flatten();
+    let discarded = deps::stamp(object) != before;
+    // If this compile is stopped, the rejected object must not pass for its result.
+    if discarded && object.is_file() {
+        let _ = std::fs::remove_file(object);
+    }
     let started = Instant::now();
-    let status = match child::status(Command::new(&argv[0]).args(&argv[1..])) {
+    let status = match child::status(Command::new(&argv[0]).args(&argv[1..]), object) {
         Ok(status) => status,
         Err(e) => {
             eprintln!("warmcc: cannot run {:?}: {e}", argv[0]);
@@ -154,7 +162,7 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
         }
     };
     history::record(Some(cache), "plain", why, &job.compile.source, started.elapsed());
-    let names = status.success().then(object).flatten().unwrap_or_default();
+    let names = status.success().then(|| names::in_object(object)).flatten().unwrap_or_default();
     if status.success() {
         cache.remember_names(&job.file_key, &names);
     }
@@ -165,6 +173,11 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
         && let Some(dir) = entry.and_then(|e| e.dir)
     {
         cache.refuse(&job.key, &dir);
+    } else if status.success() && discarded && why != warm::NEW_NAMES {
+        cache.set_discarded(&job.key, cache.discarded(&job.key) + 1);
+    }
+    if let Some(number) = status.signal() {
+        child::die_by(number);
     }
     ExitCode::from(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8)
 }
@@ -182,7 +195,13 @@ fn try_warm(argv: &[OsString], cache: &Cache, job: &Job, entry: Option<&Entry>) 
     };
     let dir = entry.dir.as_ref().ok_or("headers refused")?;
     cache.touch(&job.key);
-    job.compile_warm(cache, entry, dir)
+    // The cause, such as a warning in a header, tends to last over many edits, so only some of them try again.
+    let discarded = cache.discarded(&job.key);
+    if discarded >= 3 && !discarded.is_multiple_of(8) {
+        cache.set_discarded(&job.key, discarded + 1);
+        return Err("discarded too often");
+    }
+    job.compile_warm(cache, entry, dir).inspect(|()| cache.set_discarded(&job.key, 0))
 }
 
 /// A pipe held open here would keep the build tool waiting for a compile that has finished.

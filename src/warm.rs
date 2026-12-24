@@ -27,7 +27,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 11;
+const FORMAT: u32 = 12;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -175,13 +175,14 @@ impl Job {
         let (marked, at_risk) = (marked.map_err(|_| "cache cleared")?, at_risk.map_err(|_| "cache cleared")?);
         let body = String::from_utf8_lossy(&self.source[entry.preamble_len..]);
         if marked.lines().any(|name| body.contains(name)) {
-            return Err("uses a macro that a header deprecates");
+            return Err("uses a name that a header marks");
         }
         let unused = |others: &[String]| {
             !at_risk.is_empty() && completes::may_be_unused(&at_risk, &self.text_after(entry, others))
         };
         // Without further headers the answer is known before clang runs.
-        if !body.contains("include") && unused(&[]) {
+        let includes_more = body.contains("include") && self.text_after(entry, &[]).contains("include");
+        if !includes_more && unused(&[]) {
             return Err(UNUSED_FIELD);
         }
         let columns = messages::columns(&self.compile.shared);
@@ -201,7 +202,8 @@ impl Job {
         if self.compile.depfile.is_none() {
             c.args(["-Xclang", "-dependency-file", "-Xclang"]).arg(&own_deps).args(["-Xclang", "-MT", "-Xclang", "x"]);
         }
-        let out = child::output(c.args(&self.compile.without_forced)).map_err(|_| "compiler did not start")?;
+        let out = child::output(c.args(&self.compile.without_forced), &self.compile.object)
+            .map_err(|_| "compiler did not start")?;
         if deps::stamp(&self.compile.source) != self.source_stamp {
             return Err("source changed while compiling");
         }
