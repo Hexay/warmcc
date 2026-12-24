@@ -235,3 +235,30 @@ fn a_folder_replaced_by_a_header_is_noticed() {
     assert_eq!(p.warmcc().1, "cold, warming");
     p.assert_same_object();
 }
+
+#[test]
+fn template_names_are_spelled_as_in_a_normal_compile() {
+    let header = "namespace n { namespace detail {\n\
+        template <bool, class T> struct on {}; template <class T> struct on<true, T> { using type = T; };\n\
+        template <bool B, class T> using on_t = typename on<B, T>::type;\n\
+        template <class T> struct is { static constexpr bool value = true; };\n\
+        template <class T, on_t<is<T>::value, int> = 0> int one(const T&) { return 1; } }\n\
+        template <class U> struct box {\n\
+        template <class T, detail::on_t<detail::is<T>::value, int> = 0>\n\
+        friend bool operator==(const box&, T) { return true; } }; }\n";
+    let p = Project::new("names", &[], header);
+    p.warm_up();
+    p.assert_warm_and_same("int f() { return 1; }");
+    // A name that is new but right costs one normal compile.
+    p.body("int f() { return n::detail::one(1); }");
+    assert_eq!(p.warmcc().1, "new template names");
+    p.assert_same_object();
+    p.assert_warm_and_same("int f() { return n::detail::one(2); }");
+    // Here a precompiled header makes clang write `detail::is` for `is`.
+    p.body("int f() { n::box<int> b; return n::detail::one(b); }");
+    assert_eq!(p.warmcc().1, "new template names");
+    p.assert_same_object();
+    p.body("int f() { n::box<int> b; return n::detail::one(b) + 1; }");
+    assert_eq!(p.warmcc().1, "headers refused");
+    p.assert_same_object();
+}

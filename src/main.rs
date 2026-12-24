@@ -6,6 +6,7 @@ mod check;
 mod deps;
 mod history;
 mod messages;
+mod names;
 mod plan;
 mod pragmas;
 mod preamble;
@@ -133,6 +134,8 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
         history::record(Some(cache), "warm", "", &job.compile.source, started.elapsed());
         return ExitCode::SUCCESS;
     };
+    let object = || names::in_object(&job.compile.object);
+    let warm_names = (why == warm::NEW_NAMES).then(object).flatten();
     let started = Instant::now();
     let status = match Command::new(&argv[0]).args(&argv[1..]).status() {
         Ok(status) => status,
@@ -142,9 +145,14 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
         }
     };
     history::record(Some(cache), "plain", why, &job.compile.source, started.elapsed());
+    let names = status.success().then(object).flatten().unwrap_or_default();
+    if status.success() {
+        cache.remember_names(&job.file_key, &names);
+    }
+    let misnamed = warm_names.is_some_and(|warm| !warm.is_subset(&names));
     // The preamble is at fault, not the code, so it would fail again on every edit.
     if status.success()
-        && why == WARM_FAILED
+        && (why == WARM_FAILED || misnamed)
         && let Some(dir) = entry.and_then(|e| e.dir)
     {
         cache.refuse(&job.key, &dir);

@@ -65,7 +65,7 @@ def one(job):
 
         def edit(n):
             with open(src, "w") as f:
-                f.write(f"{original}\nint warmcc_edit_{n}(int x) {{ return x * {n}; }}\n")
+                f.write(f"{original}\nint warmcc_edit_{n}(int);\nint warmcc_edit_{n}(int x) {{ return x * {n}; }}\n")
 
         try:
             for n in (1, 2):
@@ -103,6 +103,8 @@ def main():
     warmcc, build, count, workers, *extra = sys.argv[1:]
     entries = json.load(open(build + "/compile_commands.json"))
     entries = [e for e in entries if re.search(r"\.(cc|cpp|cxx)$", e["file"]) and "third_party" not in e["file"]]
+    # One configuration per file: two workers must not edit the same one.
+    entries = list({e["file"]: e for e in entries if os.path.exists(e["file"])}.values())
     random.Random(5).shuffle(entries)
     jobs = [(os.path.abspath(warmcc), e, extra) for e in entries[:int(count)]]
     verdicts, rows = collections.Counter(), []

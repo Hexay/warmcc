@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub struct Compile {
     pub compiler: PathBuf,
     pub source: PathBuf,
+    pub object: PathBuf,
     pub depfile: Option<PathBuf>,
     pub phony_deps: bool,
     /// `-MD` alone; `-MMD` wins if both are given.
@@ -109,12 +110,12 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
         return Err(why);
     }
     out.system_deps = !user_deps;
+    // Clang's own defaults.
+    out.object = output.or_else(|| Some(Path::new(source.file_name()?).with_extension("o"))).ok_or("no output name")?;
     if !wants_deps {
         out.depfile = None;
     } else if out.depfile.is_none() {
-        // Clang's own default.
-        let object = output.or_else(|| source.file_name().map(PathBuf::from)).ok_or("no output name")?;
-        out.depfile = Some(object.with_extension("d"));
+        out.depfile = Some(out.object.with_extension("d"));
     }
     out.source = source;
     Ok(out)

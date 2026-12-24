@@ -1,7 +1,8 @@
 //! On-disk cache: `entries/<key>` describes a preamble, `pch/<key>.<pid>/` holds its files, `last/<file key>`
-//! remembers the source text most recently compiled.
+//! remembers the source text most recently compiled, and `names/<file key>` the `names` in its last normal compile.
 
 use crate::deps;
+use crate::names::Names;
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
@@ -10,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 const RECENT: Duration = Duration::from_secs(4 * 3600);
 const ABANDONED: Duration = Duration::from_secs(30 * 24 * 3600);
-const PARTS: [&str; 5] = ["entries", "pch", "last", "slots", "compilers"];
+const PARTS: [&str; 6] = ["entries", "pch", "last", "names", "slots", "compilers"];
 
 fn older_than(path: &Path, age: Duration) -> bool {
     let modified = fs::metadata(path).and_then(|m| m.modified());
@@ -176,6 +177,17 @@ impl Cache {
         last.is_some_and(|l| l != source_hash)
     }
 
+    pub fn remember_names(&self, file_key: &str, names: &Names) {
+        let text: String = names.iter().map(|n| format!("{n:x}\n")).collect();
+        let _ = self.write("names", file_key, &text);
+    }
+
+    pub fn knows_names(&self, file_key: &str, names: &Names) -> bool {
+        let known = fs::read_to_string(self.root.join("names").join(file_key)).unwrap_or_default();
+        let known: Names = known.lines().filter_map(|l| u64::from_str_radix(l, 16).ok()).collect();
+        names.is_subset(&known)
+    }
+
     pub fn is_clang(&self, compiler_key: &str, ask: impl FnOnce() -> Option<bool>) -> bool {
         let known = fs::read_to_string(self.root.join("compilers").join(compiler_key)).ok();
         known.map(|k| k == "clang").unwrap_or_else(|| {
@@ -207,7 +219,7 @@ impl Cache {
 
     /// Removes records nobody has used for a month, and preambles whose build or replacement was interrupted.
     fn sweep(&self) {
-        for part in ["entries", "last"] {
+        for part in ["entries", "last", "names"] {
             let old = self.names(part).into_iter().map(|n| self.root.join(part).join(n));
             old.filter(|p| older_than(p, ABANDONED)).for_each(|p| drop(fs::remove_file(p)));
         }

@@ -2,7 +2,7 @@
 
 use crate::args::Compile;
 use crate::cache::{Cache, Entry};
-use crate::{deps, messages};
+use crate::{deps, messages, names};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -36,6 +36,9 @@ const KEYED_ENV: &[&str] = &[
     "GCC_EXEC_PREFIX",
     "SOURCE_DATE_EPOCH",
 ];
+
+/// Why a warm compile was thrown away although it worked; see `names`.
+pub const NEW_NAMES: &str = "new template names";
 
 /// Opt-in: faster, but Clang then emits templates in another order, so objects are no longer byte-identical.
 pub fn instantiates_early() -> bool {
@@ -164,6 +167,10 @@ impl Job {
         }
         if !out.status.success() {
             return Err(crate::WARM_FAILED);
+        }
+        let names = names::in_object(&self.compile.object).ok_or("no object file")?;
+        if !cache.knows_names(&self.file_key, &names) {
+            return Err(NEW_NAMES);
         }
         if let Some(d) = &self.compile.depfile {
             let headers = entry.header_paths(self.compile.system_deps);
