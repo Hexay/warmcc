@@ -59,13 +59,16 @@ Time to recompile one file after a small edit, debug build:
 
 \* Optimized build. LLVM and OpenCV were built without their own precompiled headers, which turn warmcc off.
 
+If your project already has precompiled headers, keep them: on 22 files of LLVM, its own were about as fast as warmcc
+(0.56 s and 0.62 s per recompile, against 1.16 s with neither).
+
 warmcc saves the time spent reading headers. Files that spend their time on their own templates gain little. Optimized
 builds also gain less: 2.6x on Abseil, 1.5x on DuckDB.
 
-Up to 60 files were tried per project, and 100 for LLVM. Those not counted above had headers warmcc would not reuse, so they compiled at
-normal speed, or did not compile on their own. CLI11 gains nothing because its headers create global objects, which
-[Clang would initialize in the wrong order](docs/clang-init-order.md). All 359 of Abseil's tests pass when every file is
-built from warm headers, in either mode.
+Up to 60 files were tried per project, and 100 for LLVM. Those not counted above had headers warmcc would not reuse, so
+they compiled at normal speed, or did not compile on their own. CLI11 gains nothing because its headers create global
+objects, which [Clang would initialize in the wrong order](docs/clang-init-order.md). All 359 of Abseil's tests pass
+when every file is built from warm headers, in either mode.
 
 **Tip:** a header that warmcc refuses also blocks the ones after it, so include it last. `warmcc --stats` names it.
 
