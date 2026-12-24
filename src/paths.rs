@@ -3,7 +3,7 @@
 //! Clang stores `inc/./a.h` as `/project/inc/a.h`. That shows in messages, and in what `__builtin_FILE()` gives inside
 //! a template, which `assert` and `std::source_location` use. Both are put back to the name clang first used.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -100,14 +100,27 @@ fn opened_files(preprocessed: &str) -> Vec<Opened> {
     files
 }
 
+/// Every file that line markers flag (`3`) as a system header.
+pub fn system_files(preprocessed: &str) -> HashSet<String> {
+    let system = |l: &&str| l.starts_with("# ") && l.rsplit('"').next().is_some_and(|f| f.split(' ').any(|n| n == "3"));
+    preprocessed.lines().filter(system).filter_map(marked_name).collect()
+}
+
 /// The file in `# 12 "a.h" 1`.
 fn marked_name(line: &str) -> Option<String> {
     let rest = line.strip_prefix("# ")?.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(" \"")?;
-    let (mut name, mut chars) = (String::new(), rest.chars());
+    let (mut name, mut bytes) = (Vec::new(), rest.bytes());
     loop {
-        match chars.next()? {
-            '"' => return Some(name),
-            '\\' => name.push(chars.next()?),
+        match bytes.next()? {
+            b'"' => return String::from_utf8(name).ok(),
+            b'\\' => match bytes.next()? {
+                // Every byte of a character outside ASCII comes as three octal digits.
+                first @ b'0'..=b'3' => {
+                    let digits = [first, bytes.next()?, bytes.next()?].map(|d| d.wrapping_sub(b'0'));
+                    name.push(digits.iter().fold(0, |n: u8, d| n.wrapping_mul(8).wrapping_add(*d)));
+                }
+                c => name.push(c),
+            },
             c => name.push(c),
         }
     }
@@ -132,6 +145,7 @@ mod tests {
             "# 1 \"<built-in>\" 1\n# 1 \"/usr/a.h\" 1 3\n# 1 \"inc/../b.h\" 1\n# 7 \"/q/./c \\\"d.h\" 2\nint x;\n";
         let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
         assert_eq!(changed(text).unwrap(), [pair("/p/inc/../b.h", "inc/../b.h"), pair("/q/c \"d.h", "/q/./c \"d.h")]);
+        assert_eq!(changed("# 1 \"d\\303\\255r/a.h\" 1\n").unwrap(), [pair("/p/d\u{ed}r/a.h", "d\u{ed}r/a.h")]);
         assert!(changed("# 1 \"./a.h\" 1\n# 1 \"a.h\" 1\n").is_none());
     }
 

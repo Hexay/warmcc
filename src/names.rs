@@ -41,7 +41,20 @@ fn depends_on_order(name: &[u8]) -> bool {
     let scope = |w: &[u8]| w.starts_with(b"sr") && (w[2].is_ascii_digit() || w[2].is_ascii_uppercase());
     let tag = |w: &[u8]| w[0] == b'B' && w[1].is_ascii_digit();
     let local = |w: &[u8]| w[0].is_ascii_uppercase() && w[1] == b'Z';
-    has(scope) || has(|w| w == b"EUl") || (has(tag) && has(local))
+    has(scope) || has(|w| w == b"EUl") || (has(tag) && has(local)) || has_bare_expression(name)
+}
+
+/// An expression (`X`) that starts with a template written without its scope, such as `X4is_vI`, perhaps after an
+/// operator, as in `Xnt4is_vI`.
+fn has_bare_expression(name: &[u8]) -> bool {
+    let mut starts = name.iter().enumerate().filter(|(_, b)| **b == b'X').map(|(i, _)| &name[i + 1..]);
+    starts.any(|rest| {
+        let operators = rest.iter().take_while(|b| b.is_ascii_lowercase()).count();
+        let rest = &rest[operators..];
+        let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        let len = std::str::from_utf8(&rest[..digits]).ok().and_then(|n| n.parse::<usize>().ok());
+        len.is_some_and(|len| len > 0 && rest.get(digits.saturating_add(len)) == Some(&b'I'))
+    })
 }
 
 #[cfg(test)]
@@ -58,6 +71,7 @@ mod tests {
     fn finds_names_with_a_written_scope() {
         let object = b"\x7fELF\0main\0_Z3addii\0.text._Z1fIiTnN2onIXsr2isIT_EE5valueE\0__Z1gIXsr6detail2isIT_EE\0";
         let found: Vec<_> = at_risk(object).map(|n| String::from_utf8_lossy(n).into_owned()).collect();
+        assert_eq!(at_risk(b"_Z3onIX4is_vIT_EE\0_Z3onIXnt4is_vIT_EE\0_Z6SSEX86v\0_Z3MAX4abcdv\0").count(), 2);
         assert_eq!(found, ["_Z1fIiTnN2onIXsr2isIT_EE5valueE", "_Z1gIXsr6detail2isIT_EE"]);
     }
 }

@@ -20,13 +20,64 @@ pub fn join(saved: &[u8], fresh: &[u8], coloured: bool) -> Vec<u8> {
     let ((saved, a), (fresh, b)) = (split_count(&saved), split_count(fresh));
     let (len, repeated) = about_the_command(saved);
     let (fresh, b) = fresh.strip_prefix(&saved[..len]).map_or((fresh, b), |rest| (rest, b.saturating_sub(repeated)));
-    let mut out = [saved, fresh].concat();
+    // The driver speaks before the compiler does.
+    let (driver, fresh) = fresh.split_at(about_unused_arguments(fresh));
+    let mut out = [driver, saved, fresh].concat();
     match a + b {
         0 => {}
         1 => out.extend(b"1 warning generated.\n"),
         n => out.extend(format!("{n} warnings generated.\n").bytes()),
     }
     out
+}
+
+/// Length of the first lines that come from clang's driver, as in `clang++: warning: -lm: 'linker' input unused`.
+fn about_unused_arguments(text: &[u8]) -> usize {
+    let from_driver = |l: &&[u8]| {
+        let line = String::from_utf8_lossy(&without_colour(l)).into_owned();
+        line.split_once(": warning: ").is_some_and(|(program, _)| !program.contains(':'))
+    };
+    text.split_inclusive(|b| *b == b'\n').take_while(from_driver).map(<[u8]>::len).sum()
+}
+
+/// How wide clang would make its messages, if it limits that at all.
+pub fn columns(flags: &[String]) -> Option<usize> {
+    let asked = flags.iter().rev().find_map(|f| f.strip_prefix("-fmessage-length="));
+    let width = match asked {
+        Some(n) => n.parse().ok(),
+        None if std::io::stderr().is_terminal() => {
+            let set = std::env::var("COLUMNS").ok().and_then(|c| c.parse().ok()).filter(|c| *c > 0);
+            set.or_else(terminal_width)
+        }
+        None => None,
+    };
+    width.filter(|w| *w > 0)
+}
+
+fn terminal_width() -> Option<usize> {
+    unsafe extern "C" {
+        fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
+    }
+    const GET_SIZE: std::ffi::c_ulong = if cfg!(target_os = "macos") { 0x4008_7468 } else { 0x5413 };
+    let mut size = [0u16; 4];
+    // SAFETY: this request fills in four 16-bit numbers: rows, columns and two that are unused.
+    (unsafe { ioctl(2, GET_SIZE, size.as_mut_ptr()) } == 0).then_some(size[1].into())
+}
+
+/// Whether a line comes close enough to the last column that clang might break or shorten it.
+pub fn reach(text: &[u8], columns: usize) -> bool {
+    let text = without_colour(text);
+    text.split(|b| *b == b'\n').any(|l| l.len() + 10 > columns)
+}
+
+/// Whether the messages would not read as in a normal compile: clang keeps some warnings for the end of a file, and
+/// names the files that include a header only if the message before was not about the same one.
+pub fn out_of_order(saved: &[u8], fresh: &[u8]) -> bool {
+    const TAG: &[u8] = b"-Wunused-local-typedef";
+    let count = |text: &[u8]| text.windows(TAG.len()).filter(|w| *w == TAG).count();
+    let compiler = without_colour(&fresh[about_unused_arguments(fresh)..]);
+    let follows_a_header = !saved.is_empty() && compiler.starts_with(b"In file included from ");
+    count(fresh) > 1 || (!compiler.is_empty() && count(saved) > 0) || follows_a_header
 }
 
 /// Length and number of the first lines that warn about no file, such as `-Wpoison-system-directories`. Every compile
@@ -115,6 +166,13 @@ mod tests {
         assert_eq!(join(format!("{command}{count}").as_bytes(), fresh.as_bytes(), false), fresh.as_bytes());
         let saved = format!("{command}h.h:1: y\n2 warnings generated.\n");
         assert_eq!(join(saved.as_bytes(), format!("{command}{count}").as_bytes(), false), saved.as_bytes());
+    }
+
+    #[test]
+    fn the_driver_speaks_first() {
+        let fresh = b"clang++: warning: -lm: unused\na.cc:1:1: warning: x\n1 warning generated.\n";
+        let want = b"clang++: warning: -lm: unused\nh.h:1:1: warning: y\na.cc:1:1: warning: x\n2 warnings generated.\n";
+        assert_eq!(join(b"h.h:1:1: warning: y\n1 warning generated.\n", fresh, false), want);
     }
 
     #[test]

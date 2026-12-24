@@ -40,8 +40,11 @@ const KNOWN_PREFIXES: &str = "-D -U -I -F -isystem -iquote -idirafter -O -W -g -
 const REFUSED_PREFIXES: &str = "-Wp, -Wmax-tokens -Winclude-next-absolute-path -fmodule \
     -fcxx-modules -fpch -fprebuilt-module -fprofile-arcs -ftest-coverage -fcoverage-mapping -fsyntax-only -fdebug-macro \
     -fcrash -ftime- -fsave- -foptimization-record -fstack-usage -fplugin -fpass-plugin -fproc-stat-report -fdump \
-    -fdiagnostics-format -fembed-bitcode -fopenacc -fdiagnostics-show-hotness -frecord- -fworking-directory -fdebug-compilation-dir \
+    -fdiagnostics-format -fdiagnostics-absolute-paths -fno-integrated-as -fembed-bitcode -fopenacc -fdiagnostics-show-hotness -frecord- -fworking-directory -fdebug-compilation-dir \
     -ffile-compilation-dir -gen-reproducer -gmodules -grecord";
+
+/// Followed by a directory that clang searches for headers.
+const DIRECTORY_FLAGS: &str = "-isystem -iquote -idirafter -iframework -cxx-isystem -stdlib++-isystem -I -F";
 
 /// These warn about macros that the source file itself defines, which a precompiled header forgets.
 const WARNS_ABOUT_MACROS: &str = "-Wunused-macros -Weverything";
@@ -135,6 +138,32 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
     Ok(out)
 }
 
+/// The values of one kind of flag, whether joined to it or not.
+fn values<'a>(flags: &'a [String], names: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut it = flags.iter();
+    while let Some(flag) = it.next() {
+        if one_of(names, flag) {
+            out.extend(it.next().map(String::as_str));
+        } else if flag == "-Xclang" {
+            it.next();
+        } else {
+            out.extend(names.split_whitespace().find_map(|n| flag.strip_prefix(n)));
+        }
+    }
+    out
+}
+
+pub fn directories(flags: &[String]) -> Vec<&str> {
+    values(flags, DIRECTORY_FLAGS)
+}
+
+/// What `-D` flags define, as a header would write it.
+pub fn defined_macros(flags: &[String]) -> String {
+    let define = |v: &str| format!("#define {}\n", v.replacen('=', " ", 1));
+    values(flags, "-D").into_iter().map(define).collect()
+}
+
 fn is_known(flag: &str) -> bool {
     (one_of(KNOWN, flag) || starts(KNOWN_PREFIXES, flag)) && !starts(REFUSED_PREFIXES, flag)
 }
@@ -143,9 +172,32 @@ fn is_known(flag: &str) -> bool {
 pub fn is_plain_config(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else { return false };
     let mut words = text.lines().filter(|l| !l.trim_start().starts_with('#')).flat_map(str::split_whitespace);
-    let safe_flag =
-        |w| (is_known(w) && !one_of(WARNS_ABOUT_MACROS, w)) || one_of(TAKES_VALUE, w) || starts(LATER_PREFIXES, w);
+    let safe_flag = |w| {
+        (is_known(w) && !one_of(WARNS_ABOUT_MACROS, w) && !warns_about_fields([w.to_owned()].iter()))
+            || one_of(TAKES_VALUE, w)
+            || starts(LATER_PREFIXES, w)
+    };
     !text.contains(['"', '\'', '\\', '@']) && words.all(|w| w != "-Xclang" && (!w.starts_with('-') || safe_flag(w)))
+}
+
+/// Flags that turn on `-Wunused-private-field`; see `fields`.
+const WARNS_ABOUT_FIELDS: &str = "-Wunused-private-field -Wunused -Wmost -Wall -Weverything";
+
+/// Whether the last flag to say so turns the warning about unused private fields on.
+pub fn warns_about_fields<'a>(flags: impl Iterator<Item = &'a String>) -> bool {
+    let says = |f: &String| {
+        let f = f.replacen("-Werror=", "-W", 1);
+        let off = f.strip_prefix("-Wno-").map(|name| format!("-W{name}"));
+        let named = |f: &str| WARNS_ABOUT_FIELDS.split(' ').any(|e| e == f);
+        off.map_or(named(&f).then_some(true), |f| named(&f).then_some(false))
+    };
+    flags.filter_map(says).last().unwrap_or(false)
+}
+
+/// True for a header line that turns the warning on by itself.
+pub fn turns_on_field_warnings(line: &str) -> bool {
+    let turns_on = line.contains("diagnostic warning") || line.contains("diagnostic error");
+    turns_on && WARNS_ABOUT_FIELDS.split(' ').any(|e| line.contains(&format!("\"{e}")))
 }
 
 fn one_of(list: &str, arg: &str) -> bool {
@@ -222,5 +274,12 @@ mod tests {
         ] {
             assert_eq!(p(s).err().as_deref(), Some(why), "{s}");
         }
+    }
+
+    #[test]
+    fn follows_the_last_warning_flag() {
+        let on = |s: &str| warns_about_fields(s.split(' ').map(str::to_owned).collect::<Vec<_>>().iter());
+        assert!(on("-Wno-unused -Wall") && on("-Werror=unused-private-field") && !on("-Wextra"));
+        assert!(!on("-Wall -Wno-unused-private-field"));
     }
 }

@@ -1,12 +1,12 @@
 //! Precompiling a preamble and proving that using it changes nothing. See docs/design.md.
 
-use crate::cache::{ANY, Entry, FOLDER, Header, Kind};
-use crate::paths::Paths;
+use crate::cache::{Entry, Kind};
+use crate::paths::{Paths, system_files};
 use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::normalised;
 use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{args, deps, pragmas, search};
+use crate::{args, deps, fields, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -38,43 +38,29 @@ impl Job {
         let mut paths = deps::read(&dir.join("p.d")).ok_or_else(|| io::Error::other("no dependency list"))?;
         let source = deps::name_of(&self.compile.source);
         paths.retain(|p| Some(p.as_str()) != source);
-        let usable = !contains(&text.stdout, TIME_MARK)
-            && pragmas::unsafe_one(&String::from_utf8_lossy(&text.stdout)).is_none()
-            && self.names_can_be_kept(dir, &String::from_utf8_lossy(&text.stdout))?
+        let search = search::Search::ask(self.clang(), self.source_dir())?;
+        let mut inputs = self.inputs(&paths, preamble, &search, started)?;
+        let text = String::from_utf8_lossy(&text.stdout);
+        let usable = !contains(text.as_bytes(), TIME_MARK)
+            && !inputs.unclear
+            && pragmas::unsafe_one(&text).is_none()
+            && self.names_can_be_kept(dir, &text)?
             && self.precompile(dir, preamble)?
             && self.behaves_the_same(dir, len)?
-            && self.macros_are_kept(dir, preamble, &paths)?;
-        let user = deps::read(&dir.join("user.d")).unwrap_or_default();
-        let user: HashSet<_> = user.into_iter().collect();
-        let mut headers = Vec::new();
-        for path in paths {
-            let changed = fs::metadata(&path)?.modified()?;
-            let stamp = deps::stamp(Path::new(&path)).filter(|_| changed < started);
-            let stamp = Some(stamp.ok_or_else(|| io::Error::other("header changed during build"))?);
-            headers.push(Header { kind: if user.contains(&path) { Kind::User } else { Kind::System }, path, stamp });
-        }
-        let search = search::Search::ask(self.clang(), self.source_dir())?;
-        let mut texts = vec![(self.source_dir().to_owned(), normalised(preamble))];
-        for path in headers.iter().map(|h| Path::new(&h.path)) {
-            texts.push((path.parent().unwrap_or(Path::new("")).to_owned(), normalised(&fs::read(path)?)));
-        }
-        let mut consulted = search::Consulted::new(&texts, &search.directories);
-        consulted.absent.extend(search::shadows(headers.iter().map(|h| h.path.as_str()), &search.directories));
-        consulted.absent.extend(search.missing);
-        headers.extend(consulted.absent.into_iter().map(|path| {
-            let stamp = Path::new(&path).is_dir().then(|| FOLDER.to_owned());
-            Header { path, stamp, kind: Kind::Unlisted }
-        }));
-        let included: HashSet<_> = headers.iter().map(|h| h.path.clone()).collect();
-        consulted.present.retain(|p| !included.contains(p));
-        // A new or changed configuration file shows in the plan.
-        let configured = search.config_files.iter().any(|f| !args::is_plain_config(Path::new(f)));
+            && self.macros_are_kept(dir, preamble, &paths)?
+            && self.fields_are_kept(dir, preamble, &text, &paths)?;
         let plan = self.plan().filter(|p| !p.hides_flags(&self.compile.shared));
-        let usable = usable && !configured && !consulted.unclear && plan.is_some();
-        let present = consulted.present.into_iter();
-        headers.extend(present.map(|path| Header { path, stamp: Some(ANY.into()), kind: Kind::Unlisted }));
+        // A file that came or went meanwhile may have been seen by some of these steps only.
+        if self.inputs(&paths, preamble, &search, started)? != inputs {
+            return Err(io::Error::other("header changed during build"));
+        }
+        let user: HashSet<_> = deps::read(&dir.join("user.d")).unwrap_or_default().into_iter().collect();
+        for h in inputs.headers.iter_mut().filter(|h| h.kind == Kind::System && user.contains(&h.path)) {
+            h.kind = Kind::User;
+        }
+        let usable = usable && plan.is_some();
         let plan = plan.map(|p| p.id()).unwrap_or_default();
-        Ok(Entry { dir: usable.then(|| dir.to_owned()), preamble_len: len, plan, headers })
+        Ok(Entry { dir: usable.then(|| dir.to_owned()), preamble_len: len, plan, headers: inputs.headers })
     }
 
     /// Clang must believe the preamble lies beside the source, or it would look for headers in the wrong place, and
@@ -95,7 +81,7 @@ impl Job {
         let roots = files.join(", ");
         fs::write(&overlay, format!("{{\"version\": 0, \"use-external-names\": false, \"roots\": [{roots}]}}"))?;
         let mut c = self.clang();
-        c.args(self.forced_includes()).args(["-Qunused-arguments", "-fcolor-diagnostics"]);
+        c.args(self.forced_includes()).args(["-Qunused-arguments", "-fcolor-diagnostics", "-fmessage-length=0"]);
         c.args(instantiates_early().then_some("-fpch-instantiate-templates"));
         c.arg("-ivfsoverlay").arg(overlay);
         c.args(["-x", "c++-header", "-o"]).arg(dir.join("p.pch")).arg(&self.compile.source);
@@ -174,6 +160,31 @@ impl Job {
         Ok(pushed.iter().all(|m| said.contains(&format!("could not pop '{m}'"))))
     }
 
+    /// Lists the private fields that a source might leave unused in `fields`. False if clang already warns about one.
+    fn fields_are_kept(&self, dir: &Path, preamble: &[u8], preprocessed: &str, headers: &[String]) -> io::Result<bool> {
+        let mut wanted = args::warns_about_fields(self.compile.shared.iter());
+        for path in headers {
+            wanted = wanted || normalised(&fs::read(path)?).lines().any(args::turns_on_field_warnings);
+        }
+        let list = dir.join("fields");
+        if !wanted {
+            return fs::write(list, "").map(|()| true);
+        }
+        let probe = dir.join("probe.cc");
+        fs::write(&probe, preamble)?;
+        let mut c = self.clang();
+        c.args(self.forced_includes()).args(["-Wno-everything", "-Wunused-private-field", "-Wno-error"]);
+        c.args(["-fno-color-diagnostics", "-fsyntax-only", "-Xclang", "-ast-dump", "-x", "c++"]);
+        // Far too long to keep in memory.
+        let said = fs::File::create(dir.join("field-warnings"))?;
+        let mut dump = c.args(self.in_place_of_source(&probe)).stdout(Stdio::piped()).stderr(said).spawn()?;
+        let output = io::BufReader::new(dump.stdout.take().ok_or_else(|| io::Error::other("no output"))?);
+        let at_risk = fields::at_risk(output, &system_files(preprocessed));
+        let finished = dump.wait()?.success();
+        fs::write(list, at_risk?)?;
+        Ok(finished && !contains(&fs::read(dir.join("field-warnings"))?, "[-Wunused-private-field]"))
+    }
+
     fn plan(&self) -> Option<Plan> {
         Plan::ask(self.clang().args(["-x", "c++", "-c", "-o", "/dev/null"]).arg(&self.compile.source))
     }
@@ -194,10 +205,6 @@ impl Job {
 
     fn forced_includes(&self) -> impl Iterator<Item = &str> {
         self.compile.forced_includes.iter().flat_map(|f| ["-include", f])
-    }
-
-    fn source_dir(&self) -> &Path {
-        self.compile.source.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
     }
 
     /// Names the source as input but has clang read `text` instead, so includes and locations come out right.

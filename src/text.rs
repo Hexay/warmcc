@@ -1,5 +1,15 @@
 //! Header text in a form that is easy to search. Good enough to find directives, not to compile.
 
+/// Whether `c` can be part of a C++ name.
+pub fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The name that `text` starts with, or an empty one.
+pub fn first_word(text: &str) -> &str {
+    &text[..text.find(|c| !is_word(c)).unwrap_or(text.len())]
+}
+
 /// Continued lines joined, and every run of blanks made one space.
 pub fn normalised(raw: &[u8]) -> String {
     let raw = String::from_utf8_lossy(raw);

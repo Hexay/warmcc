@@ -1,7 +1,8 @@
 //! Where a new file would change which header an `#include` finds.
 
 use crate::deps;
-use crate::text::without_comments;
+use crate::questions::{Macro, directive, header_name, macros_that_ask, meanings, questions};
+use crate::text::{is_word, without_comments};
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -80,36 +81,40 @@ pub struct Consulted {
 }
 
 impl Consulted {
-    /// Takes `text::normalised` headers, each with the directory it lies in.
-    pub fn new(headers: &[(PathBuf, String)], directories: &[PathBuf]) -> Self {
+    /// Takes `text::normalised` headers, each with the directory it lies in, the macros that flags define, and the
+    /// paths of all headers that were read.
+    pub fn new(headers: &[(PathBuf, String)], flags: &str, read: &[String], directories: &[PathBuf]) -> Self {
         // Once with comments, in case they were misread, and once without, for names that follow one.
         let texts: Vec<_> = headers.iter().flat_map(|(d, t)| [(d, t.clone()), (d, without_comments(t))]).collect();
-        let mut asking: BTreeSet<_> = ["__has_include", "__has_include_next", "__has_embed"].map(str::to_owned).into();
-        asking.extend(texts.iter().flat_map(|(_, text)| text.lines().filter_map(macro_that_asks)));
-        let mut out = Self::default();
+        let clean = || texts.iter().skip(1).step_by(2);
+        let macros: Vec<_> =
+            clean().flat_map(|(_, t)| t.lines()).chain(flags.lines()).filter_map(Macro::read).collect();
+        let asking = macros_that_ask(&macros);
+        let mut out = Self { unclear: flags.contains("__has_"), ..Self::default() };
         for (beside, text) in &texts {
             out.scan(text, beside, directories, &asking);
         }
-        for (beside, text) in texts.iter().skip(1).step_by(2) {
-            for name in text.lines().flat_map(macros_asked_about) {
-                let meanings: Vec<_> = texts.iter().flat_map(|(_, t)| definitions(t, name)).collect();
-                out.unclear |= meanings.is_empty() || meanings.iter().any(|m| header_name(m).is_none());
-                for meaning in meanings {
-                    out.scan(&format!("__has_include({meaning})\n"), beside, directories, &asking);
+        for (beside, text) in clean() {
+            for question in text.lines().flat_map(|line| questions(line, &asking)) {
+                let names = meanings(question, &macros, 0);
+                out.unclear |= names.is_none();
+                for name in names.into_iter().flatten() {
+                    out.scan(&format!("__has_include({name})\n"), beside, directories, &asking);
                 }
             }
         }
+        out.look_beside_computed_includes(clean().map(|(d, t)| (d.as_path(), t.as_str())), read, directories);
         out
     }
 
-    fn scan(&mut self, text: &str, beside: &Path, directories: &[PathBuf], asking: &BTreeSet<String>) {
+    fn scan(&mut self, text: &str, beside: &Path, directories: &[PathBuf], asking: &BTreeSet<&str>) {
         // Clang looks beside the including file first, and only then along the search path.
         for rest in ["include", "import"].iter().flat_map(|word| text.split(word).skip(1)) {
             if let Some((name, true)) = header_name(rest.strip_prefix("_next").unwrap_or(rest).trim_start()) {
                 self.absent.extend(missing_part(&beside.join(name)));
             }
         }
-        for rest in asking.iter().flat_map(|word| text.split(word.as_str()).skip(1)) {
+        for rest in asking.iter().flat_map(|word| text.split(word).skip(1)) {
             let Some((name, quoted)) = header_name(rest.trim_start_matches([' ', '('])) else { continue };
             for dir in quoted.then_some(beside).into_iter().chain(directories.iter().map(PathBuf::as_path)) {
                 let path = dir.join(name);
@@ -120,41 +125,28 @@ impl Consulted {
             }
         }
     }
-}
 
-/// `NAME` in `#if __has_include(NAME)`. In a `#define` it would be a parameter.
-fn macros_asked_about(line: &str) -> Vec<&str> {
-    let directive = line.trim_start().strip_prefix('#').unwrap_or_default().trim_start();
-    if !directive.starts_with("if") && !directive.starts_with("elif") {
-        return Vec::new();
+    /// In `#include NAME` the name may be that of any header, and clang looks for it beside the including file first.
+    fn look_beside_computed_includes<'a>(
+        &mut self,
+        texts: impl Iterator<Item = (&'a Path, &'a str)>,
+        read: &'a [String],
+        directories: &'a [PathBuf],
+    ) {
+        let computed = |line: &str| {
+            let name = directive(line).strip_prefix("include").map(|r| r.strip_prefix("_next").unwrap_or(r).trim());
+            name.is_some_and(|n| n.starts_with(is_word))
+        };
+        let beside: BTreeSet<_> = texts.filter(|(_, t)| t.lines().any(computed)).map(|(d, _)| d).collect();
+        if beside.is_empty() {
+            return;
+        }
+        let names =
+            |h: &'a str| directories.iter().filter_map(move |d| plain(Path::new(h)).strip_prefix(plain(d)).ok());
+        for name in read.iter().flat_map(|h| names(h)).collect::<BTreeSet<_>>() {
+            self.absent.extend(beside.iter().filter_map(|d| missing_part(&d.join(name))));
+        }
     }
-    let asked = directive.split("__has_include").skip(1).filter_map(|r| {
-        let r = r.strip_prefix("_next").unwrap_or(r).trim_start().strip_prefix('(')?.trim_start();
-        let len = r.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
-        (len > 0).then(|| &r[..len])
-    });
-    asked.collect()
-}
-
-/// What a macro without parameters is defined as, everywhere it is.
-fn definitions<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
-    let define =
-        |l: &'a str| l.trim_start().strip_prefix('#')?.trim_start().strip_prefix("define ")?.strip_prefix(name);
-    text.lines().filter_map(define).filter(|rest| rest.starts_with(' ')).map(str::trim).collect()
-}
-
-/// The macro that a line defines in terms of `__has_include`.
-fn macro_that_asks(line: &str) -> Option<String> {
-    let rest = line.trim_start().strip_prefix('#')?.trim_start().strip_prefix("define ")?;
-    let len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
-    (len > 0 && rest[len..].contains("__has_")).then(|| rest[..len].to_owned())
-}
-
-/// The name in `"name"` or `<name>`, and whether it was quoted.
-fn header_name(text: &str) -> Option<(&str, bool)> {
-    let (rest, close) = text.strip_prefix('"').map(|r| (r, '"')).or(text.strip_prefix('<').map(|r| (r, '>')))?;
-    let name = &rest[..rest.find([close, '\n'])?];
-    (!name.is_empty() && rest[name.len()..].starts_with(close)).then_some((name, close == '"'))
 }
 
 #[cfg(test)]
@@ -171,19 +163,30 @@ mod tests {
             "#if __has_embed(\"no/a.h\")",
             "#define HAS(x) __has_include(x)\n#if HAS(\"no/a.h\")",
         ] {
-            let found = Consulted::new(&[("src".into(), text.to_owned())], &["src".into()]);
+            let found = Consulted::new(&[("src".into(), text.to_owned())], "", &[], &["src".into()]);
             assert!(found.absent.contains("src/no"), "{text}");
         }
     }
 
     #[test]
     fn works_out_names_made_by_macros() {
-        let ask = |text: &str| Consulted::new(&[("src".into(), text.to_owned())], &["src".into()]);
+        let ask = |text: &str| Consulted::new(&[("src".into(), text.to_owned())], "", &[], &["src".into()]);
         let known = ask("#define NAME \"no/a.h\"\n#if defined(X) && __has_include(NAME)\n");
         assert!(known.absent.contains("src/no") && !known.unclear);
         assert!(ask("#if __has_include(NAME)\n").unclear);
         assert!(ask("#define NAME MAKE(x)\n#elif __has_include(NAME)\n").unclear);
+        let wrapped = ask("#define H_(x) __has_include(x)\n#define H(x) H_(x)\n#define N \"no/a.h\"\n#if H(N)\n");
+        assert!(wrapped.absent.contains("src/no") && !wrapped.unclear);
+        assert!(ask("#define LIB(x) __has_include(<lib/x>)\n").unclear);
+        assert!(!ask("#if !defined(__has_include) || (__has_include(<a.h>))\n").unclear);
         assert!(!ask("#define HAS(x) __has_include(x)\n#ifdef __has_include\n// __has_include(it)\n").unclear);
+    }
+
+    #[test]
+    fn a_computed_include_looks_beside_its_file_first() {
+        let texts = [("src".into(), "#include NAME\n".to_owned())];
+        let found = Consulted::new(&texts, "", &["./Cargo.toml".into()], &[".".into()]);
+        assert!(found.absent.contains("src/Cargo.toml"));
     }
 
     #[test]
@@ -198,7 +201,7 @@ mod tests {
         let text =
             "#include \"no.h\"\n#include <angled.h>\n#if __has_include(<Cargo.toml>) || __has_include (\"x/y.h\")\n";
         let headers = [("src".into(), text.to_owned())];
-        let found = Consulted::new(&headers, &[PathBuf::from("."), PathBuf::from("gone")]);
+        let found = Consulted::new(&headers, "", &[], &[PathBuf::from("."), PathBuf::from("gone")]);
         assert_eq!(found.absent.into_iter().collect::<Vec<_>>(), ["./x", "gone", "src/no.h", "src/x"]);
         assert_eq!(found.present.into_iter().collect::<Vec<_>>(), ["./Cargo.toml"]);
     }

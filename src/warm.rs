@@ -2,8 +2,10 @@
 
 use crate::args::Compile;
 use crate::cache::{Cache, Entry, Kind};
+use crate::inputs::linked_directories;
 use crate::paths::Paths;
-use crate::{deps, messages, names};
+use crate::text::{normalised, without_comments};
+use crate::{completes, deps, messages, names};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -25,7 +27,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 10;
+const FORMAT: u32 = 11;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -40,6 +42,9 @@ const KEYED_ENV: &[&str] = &[
 
 /// Why a warm compile was thrown away: clang then forgets the include guard, and the first name.
 pub const SECOND_NAME: &str = "reaches a header by a second name";
+
+/// See `fields`.
+const UNUSED_FIELD: &str = "a private field may be unused";
 
 /// Why a warm compile was thrown away although it worked; see `names`.
 pub const NEW_NAMES: &str = "new template names";
@@ -97,10 +102,11 @@ impl Job {
         let cwd = &deps::working_directories()[0];
         let env: Vec<_> = KEYED_ENV.iter().map(|v| format!("{v}={:?}", std::env::var_os(v))).collect();
         let context = format!(
-            "{FORMAT}\n{compiler_id}\n{:?}\n{cwd:?}\n{:?}\n{:?}\n{env:?}\n{}",
+            "{FORMAT}\n{compiler_id}\n{:?}\n{cwd:?}\n{:?}\n{:?}\n{env:?}\n{:?}\n{}",
             compile.compiler,
             compile.shared,
             compile.forced_includes,
+            linked_directories(&compile.shared),
             instantiates_early()
         );
         let file_key = hash(&[context.as_bytes(), compile.source.as_os_str().as_encoded_bytes()]);
@@ -157,10 +163,22 @@ impl Job {
     pub fn compile_warm(&self, cache: &Cache, entry: &Entry, dir: &Path) -> Result<(), &'static str> {
         // Read first: another process may clear the cache while clang runs.
         let saved_warnings = fs::read(dir.join("warnings")).map_err(|_| "cache cleared")?;
-        let marked = fs::read_to_string(dir.join("marked")).map_err(|_| "cache cleared")?;
+        let [marked, at_risk] = ["marked", "fields"].map(|f| fs::read_to_string(dir.join(f)));
+        let (marked, at_risk) = (marked.map_err(|_| "cache cleared")?, at_risk.map_err(|_| "cache cleared")?);
         let body = String::from_utf8_lossy(&self.source[entry.preamble_len..]);
         if marked.lines().any(|name| body.contains(name)) {
             return Err("uses a macro that a header deprecates");
+        }
+        let unused = |others: &[String]| {
+            !at_risk.is_empty() && completes::may_be_unused(&at_risk, &self.text_after(entry, others))
+        };
+        // Without further headers the answer is known before clang runs.
+        if !body.contains("include") && unused(&[]) {
+            return Err(UNUSED_FIELD);
+        }
+        let columns = messages::columns(&self.compile.shared);
+        if columns.is_some_and(|c| messages::reach(&saved_warnings, c)) {
+            return Err("header warnings need wrapping");
         }
         let mut c = Command::new(&self.compile.compiler);
         // Ours go first: the original may end in `-- file`.
@@ -170,6 +188,7 @@ impl Job {
         if coloured {
             c.arg("-fcolor-diagnostics");
         }
+        c.args(columns.map(|c| format!("-fmessage-length={c}")));
         let own_deps = dir.join(format!("{}.d", std::process::id()));
         if self.compile.depfile.is_none() {
             c.args(["-Xclang", "-dependency-file", "-Xclang"]).arg(&own_deps).args(["-Xclang", "-MT", "-Xclang", "x"]);
@@ -181,12 +200,16 @@ impl Job {
         if !out.status.success() {
             return Err(crate::WARM_FAILED);
         }
-        let headers = entry.headers.iter().filter(|h| h.kind != Kind::Unlisted);
-        let headers = headers.map(|h| (h.path.as_str(), h.stamp.as_deref()));
-        let reopened = deps::reopens_by_another_name(self.compile.depfile.as_ref().unwrap_or(&own_deps), headers);
+        let headers = || entry.headers.iter().filter(|h| h.kind != Kind::Unlisted);
+        let depfile = self.compile.depfile.as_ref().unwrap_or(&own_deps);
+        let others = deps::others(depfile, headers().map(|h| h.path.as_str()));
         let _ = fs::remove_file(own_deps);
-        if reopened.ok_or("dependency file not understood")? {
+        let others = others.ok_or("dependency file not understood")?;
+        if deps::reopens(&others, &headers().map(|h| h.stamp.as_deref()).collect()) {
             return Err(SECOND_NAME);
+        }
+        if unused(&others) {
+            return Err(UNUSED_FIELD);
         }
         let names = names::in_object(&self.compile.object).ok_or("no object file")?;
         if !cache.knows_names(&self.file_key, &names) {
@@ -198,10 +221,22 @@ impl Job {
                 .map_err(|_| "dependency file not understood")?;
         }
         let fresh = messages::without_preamble(&paths.restore(out.stderr), &self.compile.source.to_string_lossy());
+        if messages::out_of_order(&saved_warnings, &fresh) {
+            return Err("warnings in another order");
+        }
         let shown = io::stdout()
             .write_all(&out.stdout)
             .and_then(|()| io::stdout().flush())
             .and_then(|()| io::stderr().write_all(&messages::join(&saved_warnings, &fresh, coloured)));
         shown.map_err(|_| "output closed")
+    }
+
+    /// The rest of the source and the `others` that clang read for it, without comments.
+    fn text_after(&self, entry: &Entry, others: &[String]) -> String {
+        let source = deps::name_of(&self.compile.source);
+        let more = others.iter().filter(|p| Some(p.as_str()) != source && !p.ends_with(".pch"));
+        let more = more.filter_map(|p| fs::read(p).ok()).flat_map(|text| [b"\n".to_vec(), text]);
+        let text: Vec<_> = std::iter::once(self.source[entry.preamble_len..].to_vec()).chain(more).collect();
+        without_comments(&normalised(&text.concat()))
     }
 }

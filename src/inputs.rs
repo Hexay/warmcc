@@ -1,0 +1,61 @@
+//! Everything on disk that decides what a preamble means.
+
+use crate::cache::{ANY, FOLDER, Header, Kind};
+use crate::search::{Consulted, Search, shadows};
+use crate::text::normalised;
+use crate::warm::Job;
+use crate::{args, deps};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+use std::{fs, io};
+
+#[derive(PartialEq)]
+pub struct Inputs {
+    pub headers: Vec<Header>,
+    /// Whether a header asks for a file in a way that could not be followed.
+    pub unclear: bool,
+}
+
+impl Job {
+    /// Takes the headers that clang read. Asking again later shows whether anything changed in between.
+    pub fn inputs(&self, read: &[String], preamble: &[u8], search: &Search, started: SystemTime) -> io::Result<Inputs> {
+        let mut headers = Vec::new();
+        for path in read {
+            let changed = fs::metadata(path)?.modified()?;
+            let stamp = deps::stamp(Path::new(path)).filter(|_| changed < started);
+            let stamp = Some(stamp.ok_or_else(|| io::Error::other("header changed during build"))?);
+            headers.push(Header { kind: Kind::System, path: path.clone(), stamp });
+        }
+        let mut texts = vec![(self.source_dir().to_owned(), normalised(preamble))];
+        for path in read.iter().map(Path::new) {
+            texts.push((path.parent().unwrap_or(Path::new("")).to_owned(), normalised(&fs::read(path)?)));
+        }
+        let macros = args::defined_macros(&self.compile.shared);
+        let mut consulted = Consulted::new(&texts, &macros, read, &search.directories);
+        consulted.absent.extend(shadows(read.iter().map(String::as_str), &search.directories));
+        consulted.absent.extend(search.missing.iter().cloned());
+        headers.extend(consulted.absent.into_iter().map(|path| {
+            let stamp = Path::new(&path).is_dir().then(|| FOLDER.to_owned());
+            Header { path, stamp, kind: Kind::Unlisted }
+        }));
+        let included: HashSet<_> = headers.iter().map(|h| h.path.clone()).collect();
+        let present = consulted.present.into_iter().filter(|p| !included.contains(p));
+        headers.extend(present.map(|path| Header { path, stamp: Some(ANY.into()), kind: Kind::Unlisted }));
+        // A new or changed configuration file shows in the plan.
+        let configured = search.config_files.iter().any(|f| !args::is_plain_config(Path::new(f)));
+        Ok(Inputs { headers, unclear: consulted.unclear || configured })
+    }
+
+    pub fn source_dir(&self) -> &Path {
+        self.compile.source.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    }
+}
+
+/// Where the directories that flags name really are, if a symlink leads there, because it can change unnoticed.
+pub fn linked_directories(flags: &[String]) -> Vec<Option<PathBuf>> {
+    let here = std::env::current_dir().unwrap_or_default();
+    let real =
+        |d: &str| Path::new(d).canonicalize().ok().filter(|r| *r != here.join(d).components().collect::<PathBuf>());
+    args::directories(flags).into_iter().map(real).collect()
+}

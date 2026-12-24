@@ -38,6 +38,18 @@ that holds one, such as `std::to_string`, therefore costs a normal compile.
 Clang can forget its include guard and report the second name. warmcc then compiles normally. Most such files would have
 been fine, but there is no cheap way to tell.
 
+**Unused private fields.** Clang forgets which private fields were still unused when it saves a precompiled header, so
+`-Wunused-private-field` (part of `-Wall`) would be lost. The background build lists those fields from Clang's syntax
+tree. If a source defines the last missing functions of such a class and does not mention the field, it is compiled
+normally.
+
+**New files.** warmcc records where a new file would change what an `#include` or `__has_include` finds, and looks there
+before each reuse. It also compares everything on disk at the start and end of the background build. Headers that ask
+about a file name warmcc cannot work out are refused.
+
+**Messages.** Warnings from the headers are saved and shown again. If they would be wrapped to fit the terminal, or
+would come in another order, the file is compiled normally.
+
 **Header names.** Clang stores the header `inc/./a.h` as `/project/inc/a.h`. That would show in messages, and in what
 `assert` and `std::source_location` report from templates. warmcc puts the original names back. If a header is included under two names and it is not clear
 which one counts, it is not reused. Since Clang 23 this is more common, as in some files of GLM.
@@ -82,9 +94,12 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 - Quoted source lines in messages have fewer colours. Some warnings about templates, such as `-Wunsafe-buffer-usage`,
   can come in another order.
 - With `-Weverything` or `-Wunused-macros`, headers after the source file's first `#define` are not reused.
+  A header that turns those warnings on by a pragma, or undefines a built-in macro such as `__COUNTER__`, is refused.
   `-fdebug-macro` and a few other flags turn warmcc off: see `src/args.rs`.
 - A source that mentions a macro its headers mark with `#pragma clang deprecated` or `final` compiles normally. If only
   a header included later uses the macro, its warning is lost.
+- A private field that becomes unused gets no warning if something else of the same name is still used in that file, or if
+  the class's functions are defined by a macro or through another name for the class.
 - Headers that define ordinary functions, such as `-inl.h` files, are often refused: Clang emits those functions in
   another order from a precompiled header.
 - If a build rewrites a header every time, even one only named in `__has_include`, files that depend on it never stay

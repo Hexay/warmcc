@@ -1,5 +1,6 @@
 //! Pragmas whose effect reaches past the headers but is lost, or changed, by a precompiled header.
 
+use crate::text::first_word;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Harmless, or saved by clang in the precompiled header.
@@ -56,9 +57,25 @@ pub fn unsafe_one(preprocessed: &str) -> Option<String> {
     open.into_iter().find(|(_, depth)| *depth != 0).map(|(stack, _)| format!("{stack} left open"))
 }
 
-/// True if a header itself writes the pragma that clang otherwise only prints. A precompiled header forgets it.
+/// Warnings that a precompiled header loses in part.
+const PARTLY_LOST: [&str; 2] = ["\"-Wunused-macros", "\"-Weverything"];
+
+/// True if a header does something that a precompiled header forgets: writes the pragma that clang otherwise only
+/// prints, removes a macro that is built in, or turns on a warning about the macros of the source.
 pub fn sets_state(header: &str) -> bool {
     header.contains("__set_pp_state")
+        || header.lines().any(|line| {
+            let turns_on = line.contains("diagnostic warning") || line.contains("diagnostic error");
+            let undefined = line.trim_start().strip_prefix('#').and_then(|l| l.trim_start().strip_prefix("undef "));
+            (turns_on && PARTLY_LOST.iter().any(|w| line.contains(w))) || undefined.is_some_and(is_built_in)
+        })
+}
+
+fn is_built_in(name: &str) -> bool {
+    const EXACT: &str = "__COUNTER__ __LINE__ __FILE__ __FILE_NAME__ __BASE_FILE__ __INCLUDE_LEVEL__ __DATE__ __TIME__ \
+        __TIMESTAMP__";
+    let name = first_word(name.trim_start());
+    name.starts_with("__has_") || EXACT.split_whitespace().any(|m| m == name)
 }
 
 /// Collects the names a header passes to `push_macro`, which preprocessed text does not show. False if one cannot be

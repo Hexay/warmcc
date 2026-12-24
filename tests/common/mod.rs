@@ -79,6 +79,10 @@ impl Project {
         }
     }
 
+    pub fn finished_build(&self) -> Option<String> {
+        self.log().into_iter().find(|l| l.starts_with("build"))
+    }
+
     /// Compile, edit, compile: leaves a finished background build behind.
     pub fn warm_up(&self) {
         self.warm_up_expecting("done");

@@ -39,6 +39,7 @@ pub const ANY: &str = "any";
 pub const FOLDER: &str = "folder";
 
 /// A file the preamble depends on. `stamp` is `None` for one that must stay absent.
+#[derive(PartialEq)]
 pub struct Header {
     pub path: String,
     pub stamp: Option<String>,
