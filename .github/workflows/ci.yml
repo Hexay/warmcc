@@ -16,6 +16,8 @@ jobs:
           - { os: ubuntu-24.04, llvm: 21 }
           - { os: ubuntu-24.04, llvm: 22 }
           - { os: ubuntu-24.04, llvm: 23 }
+          # Not released yet: shows early what will change.
+          - { os: ubuntu-24.04, llvm: 24 }
           - { os: macos-15, llvm: apple }
           - { os: macos-15-intel, llvm: apple intel }
     name: clang ${{ matrix.llvm }}

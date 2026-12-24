@@ -37,6 +37,7 @@ fn pragmas_that_reach_past_the_header_are_refused() {
         ("push-macro", "#define X 1\n#pragma push_macro(\"X\")\n#undef X\n#define X 2\n"),
         ("eval", "#pragma clang fp eval_method(double)\n"),
         ("pushed-by-macro", "#define DO(x) _Pragma(#x)\n#define SAVE(n) DO(push_macro(#n))\n#define X 1\nSAVE(X)\n"),
+        ("state", "#pragma clang __set_pp_state __GLIBCXX__ 20250101\n"),
         ("pack", "#pragma pack(push, 1)\n"),
         ("diagnostic", "#pragma GCC diagnostic push\n"),
         ("section", "#pragma clang section bss=\"mybss\"\n"),

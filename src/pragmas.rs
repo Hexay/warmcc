@@ -18,6 +18,8 @@ const SAFE: &[&str] = &[
     "clang attribute",
     "clang assume_nonnull",
     "clang arc_cf_code_audited",
+    // Clang 24 prints this for `#define __GLIBCXX__`; see `sets_state` for a real one.
+    "clang __set_pp_state",
     "STDC",
     "pack",
     "unroll",
@@ -52,6 +54,11 @@ pub fn unsafe_one(preprocessed: &str) -> Option<String> {
         }
     }
     open.into_iter().find(|(_, depth)| *depth != 0).map(|(stack, _)| format!("{stack} left open"))
+}
+
+/// True if a header itself writes the pragma that clang otherwise only prints. A precompiled header forgets it.
+pub fn sets_state(header: &str) -> bool {
+    header.contains("__set_pp_state")
 }
 
 /// Collects the names a header passes to `push_macro`, which preprocessed text does not show. False if one cannot be

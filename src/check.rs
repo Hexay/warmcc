@@ -151,7 +151,8 @@ impl Job {
         let (mut pushed, mut marked) = (BTreeSet::new(), BTreeSet::new());
         for path in headers {
             let text = normalised(&fs::read(path)?);
-            if !pragmas::marked_macros(&text, &mut marked) || !pragmas::pushed_macros(&text, &mut pushed) {
+            let readable = pragmas::marked_macros(&text, &mut marked) && pragmas::pushed_macros(&text, &mut pushed);
+            if !readable || pragmas::sets_state(&text) {
                 return Ok(false);
             }
         }
