@@ -56,9 +56,13 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 
 - With `-g`, a few declarations that nothing refers to are missing from the debug info, as with any Clang PCH.
   Functions and the types they use are all there; `tools/debug_info.py` compares two object files.
+- With `-g`, headers beside the source can be listed under another directory entry. Clang builds that record their
+  command line, such as Debian's Clang 18, record warmcc's extra arguments too.
 - Compiler-made names of file-local lambdas can be numbered differently.
 - Warnings from headers come first and are counted on a line of their own ("1 warning generated").
-- Clang can repeat an "In file included from" line that it would otherwise leave out.
+- Clang can repeat an "In file included from" line that it would otherwise leave out, notes can show a header's
+  absolute path, and header warnings are not coloured.
+- With `-fsanitize`, the dependency file can list the sanitizer's own files in another place.
 - `#pragma clang deprecated` and `final` on macros in system headers do not warn, unless `-Werror` is used.
 - A new file that turns a failed `__has_include` into a successful one is not noticed.
 - A new header that shadows an existing one is noticed in the include search path and beside the source file, but not

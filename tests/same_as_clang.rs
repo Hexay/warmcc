@@ -21,7 +21,8 @@ fn headers_are_found_where_clang_finds_them() {
 fn debug_info_and_paths_match() {
     // No standard headers: clang leaves their unused declarations out of the debug info, see docs/design.md.
     let header = "inline const char* base() { return __BASE_FILE__; }\nstruct T { int x; };\n";
-    let mut p = Project::new("paths", &["-g"], header);
+    // Debian's Clang 18 records its command line, where warmcc's own arguments would show.
+    let mut p = Project::new("paths", &["-g", "-gno-record-command-line"], header);
     p.includes = "#include \"h.h\"";
     p.warm_up();
     p.assert_warm_and_same("T t; const char* g() { return base(); }");

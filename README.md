@@ -22,13 +22,14 @@ Time to recompile one file after a small edit, debug build:
 
 | Project | Speedup | Same code as plain Clang | Fast mode |
 |---|---|---|---|
-| Abseil | 3.0x | 60 of 60 files | 4.7x |
-| DuckDB | 1.7x | 58 of 58 files | 2.4x |
-| RocksDB | 1.8x | 43 of 43 files | 2.5x |
+| Abseil | 3.2x | 60 of 60 files | 4.1x |
+| DuckDB | 1.8x | 58 of 58 files | 3.0x |
+| RocksDB | 1.9x | 43 of 43 files | 2.5x |
 
 60 files were tried per project. The other 19 (2 in DuckDB, 17 in RocksDB) had headers warmcc would not reuse, so they
-compiled at normal speed. Optimized builds gain less: 3.2x on Abseil, 1.3x on DuckDB. Measure your own project with
-`tools/bench.py`.
+compiled at normal speed. Optimized builds gain less: 2.7x on Abseil, 1.5x on DuckDB.
+
+`warmcc --stats` shows what it did for your project, and why any files were not sped up.
 
 **Fast mode** (`export WARMCC_FAST=1`) also reuses template code from headers. It is experimental: a template used by a
 header can miss an overload or definition that your `.cpp` adds later, which can change results or fail to link. See
@@ -47,8 +48,9 @@ That comparison exists for a reason: Clang's own precompiled headers can
 
 ## Limits
 
-It is a young project, tested on Linux with Clang 21. It does not speed up clean builds, the first compile after a
-header edit, or GCC. Each file's headers take 10 to 30 MB of disk, 10 GB in total by default.
+It is a young project, tested with Clang 18, 20, 21 and 22 on Linux and Apple Clang on macOS. It does not speed up
+clean builds, the first compile after a header edit, or GCC. Each file's headers take 10 to 35 MB of disk, 10 GB in
+total by default.
 
 [How it works, settings and known gaps](docs/design.md)
 
