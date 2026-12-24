@@ -5,7 +5,7 @@ use crate::cache::{Cache, Entry, Kind};
 use crate::inputs::linked_directories;
 use crate::paths::Paths;
 use crate::text::{normalised, without_comments};
-use crate::{completes, deps, messages, names};
+use crate::{child, completes, deps, messages, names};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -85,6 +85,10 @@ impl Job {
         if !compile.forced_includes.iter().all(|f| Path::new(f).is_file()) {
             return Err("-include header not in the build directory".into());
         }
+        let precompiled = |f: &String| ["pch", "gch"].iter().any(|e| Path::new(&format!("{f}.{e}")).exists());
+        if compile.forced_includes.iter().any(precompiled) {
+            return Err("-include header is precompiled".into());
+        }
         // Clang gives these a meaning of its own, or spells them another way in messages.
         let path = compile.source.to_string_lossy();
         if [";", "??", "/./"].iter().any(|odd| path.contains(odd)) {
@@ -100,6 +104,10 @@ impl Job {
             return Err("dependency file is not a file".into());
         }
         let cwd = &deps::working_directories()[0];
+        // Not escaped in dependency files, which makes them ambiguous.
+        if cwd.as_os_str().as_encoded_bytes().contains(&b'\\') {
+            return Err("backslash in the build directory".into());
+        }
         let env: Vec<_> = KEYED_ENV.iter().map(|v| format!("{v}={:?}", std::env::var_os(v))).collect();
         let context = format!(
             "{FORMAT}\n{compiler_id}\n{:?}\n{cwd:?}\n{:?}\n{:?}\n{env:?}\n{:?}\n{}",
@@ -193,7 +201,7 @@ impl Job {
         if self.compile.depfile.is_none() {
             c.args(["-Xclang", "-dependency-file", "-Xclang"]).arg(&own_deps).args(["-Xclang", "-MT", "-Xclang", "x"]);
         }
-        let out = c.args(&self.compile.without_forced).output().map_err(|_| "compiler did not start")?;
+        let out = child::output(c.args(&self.compile.without_forced)).map_err(|_| "compiler did not start")?;
         if deps::stamp(&self.compile.source) != self.source_stamp {
             return Err("source changed while compiling");
         }
@@ -212,6 +220,10 @@ impl Job {
             return Err(UNUSED_FIELD);
         }
         let names = names::in_object(&self.compile.object).ok_or("no object file")?;
+        let sanitized = self.compile.shared.iter().any(|f| f.starts_with("-fsanitize="));
+        if sanitized && fs::read(&self.compile.object).is_ok_and(|object| paths.remain_in(&object)) {
+            return Err("a sanitizer names a header differently");
+        }
         if !cache.knows_names(&self.file_key, &names) {
             return Err(NEW_NAMES);
         }
@@ -220,9 +232,13 @@ impl Job {
             deps::rewrite(d, &cache.pch_root(), &self.compile.source, &headers, self.compile.phony_deps)
                 .map_err(|_| "dependency file not understood")?;
         }
-        let fresh = messages::without_preamble(&paths.restore(out.stderr), &self.compile.source.to_string_lossy());
-        if messages::out_of_order(&saved_warnings, &fresh) {
-            return Err("warnings in another order");
+        let restored = paths.restore(out.stderr.clone());
+        if columns.is_some() && restored != out.stderr {
+            return Err("header warnings need wrapping");
+        }
+        let fresh = messages::without_preamble(&restored, &self.compile.source.to_string_lossy());
+        if messages::differ(&saved_warnings, &fresh) {
+            return Err("warnings would read differently");
         }
         let shown = io::stdout()
             .write_all(&out.stdout)

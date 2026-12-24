@@ -101,7 +101,8 @@ impl Tree {
             return;
         }
         let before_type = node.split(" '").next().unwrap_or(node);
-        let words: Vec<_> = before_type.split(' ').collect();
+        // Clang 23 and later end some lines in a word such as `external-linkage`.
+        let words: Vec<_> = before_type.split(' ').filter(|w| !w.ends_with("-linkage")).collect();
         let is_class = matches!(kind, "CXXRecordDecl" | "ClassTemplateSpecializationDecl");
         let name_at = words.iter().position(|w| matches!(*w, "class" | "struct" | "union"));
         let defines = is_class && words.contains(&"definition");
@@ -109,11 +110,25 @@ impl Tree {
             self.last_class = (*name).to_owned();
             self.classes.entry(self.last_class.clone()).or_default().0 += 1;
         }
+        let addresses = || {
+            let previous = words.iter().position(|w| *w == "prev").and_then(|i| words.get(i + 1));
+            words.get(1).into_iter().chain(previous).map(|a| (*a).to_owned())
+        };
+        if defines {
+            self.defined.extend(addresses());
+        }
         if self.skipping.is_some() {
+            self.template(kind, depth, node);
             return;
         }
         if matches!(kind, "ClassTemplateDecl" | "FunctionTemplateDecl" | "ClassTemplatePartialSpecializationDecl") {
             self.skipping = Some(depth);
+            self.function = (kind == "FunctionTemplateDecl").then(|| (depth, addresses().collect()));
+            let class = self.open.last_mut().filter(|c| self.function.is_some() && depth == c.depth + 1);
+            if let Some(class) = class.filter(|_| !words.contains(&"implicit")) {
+                let name = if before_type.contains(" operator") { "operator" } else { words.last().unwrap_or(&"") };
+                class.missing.push((words[1].to_owned(), format!("{}::{name}", class.name)));
+            }
             return;
         }
         if defines {
@@ -124,14 +139,21 @@ impl Tree {
         self.member(kind, depth, node, &words, system_files);
     }
 
+    /// Looks for the body of a function template, two levels below it.
+    fn template(&mut self, kind: &str, depth: usize, node: &str) {
+        let Some((at, addresses)) = &self.function else { return };
+        let ends = || node.rsplit('\'').next().unwrap_or_default().split(' ').any(|w| w == "delete" || w == "default");
+        let has_body = depth == at + 2 && matches!(kind, "CompoundStmt" | "CXXTryStmt");
+        if has_body || (depth == at + 1 && is_function(kind) && ends()) {
+            self.defined.extend(addresses.iter().cloned());
+        }
+    }
+
     fn member(&mut self, kind: &str, depth: usize, node: &str, words: &[&str], system_files: &HashSet<String>) {
         let operator = words.iter().any(|w| w.starts_with("operator"));
         let name = words.last().filter(|n| !n.contains([':', '<', '>'])).map(|n| (*n).to_owned());
         let name = if operator { Some("operator".to_owned()) } else { name };
-        let function = matches!(
-            kind,
-            "FunctionDecl" | "CXXMethodDecl" | "CXXConstructorDecl" | "CXXDestructorDecl" | "CXXConversionDecl"
-        );
+        let function = is_function(kind);
         if function {
             let before = |word: &str| words.iter().position(|w| *w == word).and_then(|i| words.get(i + 1));
             let addresses = words.get(1).into_iter().chain(before("prev")).map(|a| (*a).to_owned());
@@ -156,6 +178,8 @@ impl Tree {
         let quoted = node.split('\'').nth(1).unwrap_or_default();
         match kind {
             "AccessSpecDecl" => class.private = words.ends_with(&["private"]) && !system_files.contains(&self.file),
+            // Declared here only, as for a private implementation.
+            "CXXRecordDecl" => class.missing.extend(name.map(|n| (words[1].to_owned(), format!("+{n}")))),
             "FriendDecl" => class.friends.extend(last_name(quoted).map(|n| (String::new(), n))),
             "FieldDecl" if class.private && !words.contains(&"referenced") => {
                 let Some(name) = name else { return };
@@ -237,6 +261,10 @@ impl Tree {
     }
 }
 
+fn is_function(kind: &str) -> bool {
+    matches!(kind, "FunctionDecl" | "CXXMethodDecl" | "CXXConstructorDecl" | "CXXDestructorDecl" | "CXXConversionDecl")
+}
+
 /// `T` in `const ns::T<int>[2]`, or nothing for a pointer or reference.
 fn last_name(of_type: &str) -> Option<String> {
     let name = of_type.split(['<', '[']).next()?.trim_end();
@@ -245,45 +273,4 @@ fn last_name(of_type: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const DUMP: &str = "\
-|-CXXRecordDecl 0x1 <h.h:1:1, line:9:1> line:1:7 class A definition
-| |-CXXRecordDecl 0x2 <col:1, col:7> col:7 implicit class A
-| |-CXXMethodDecl 0x3 <line:2:3, col:9> col:7 f 'int ()'
-| |-CXXMethodDecl 0x4 <line:3:3, col:9> col:7 g 'int ()'
-| |-FieldDecl 0x5 <line:4:3, col:7> col:7 unused 'int'
-| |-FieldDecl 0x6 <line:5:3, col:7> col:7 referenced used 'int'
-| `-FieldDecl 0x7 <line:6:3, col:7> col:7 marked 'int'
-|   `-UnusedAttr 0x8 <col:3> maybe_unused
-|-CXXRecordDecl 0xb <line:10:1, line:11:1> line:10:7 class B definition
-| |-FriendDecl 0xc <col:3, col:9> col:7
-| | `-FunctionDecl 0xd parent 0x0 <col:3, col:9> col:7 friend_undeclared operator== 'bool (B, B)' implicit-inline
-| |   `-CompoundStmt 0xe <col:20, col:30>
-| `-FieldDecl 0xf <col:3, col:7> col:7 fine 'int'
-`-CXXMethodDecl 0x9 parent 0x1 prev 0x4 <line:12:1, col:30> col:15 g 'int ()' inline
-  `-CompoundStmt 0xa <col:20, col:30>
-";
-
-    #[test]
-    fn lists_fields_that_nothing_used_yet() {
-        assert_eq!(at_risk(DUMP.as_bytes(), &HashSet::new()).unwrap(), "unused\tA::f\n");
-        assert_eq!(at_risk(DUMP.as_bytes(), &["h.h".to_owned()].into()).unwrap(), "");
-    }
-
-    #[test]
-    fn a_friend_class_must_be_complete_too() {
-        let friend = "\
-|-CXXRecordDecl 0x1 <h.h:1:1, line:9:1> line:1:7 class A definition
-| |-FriendDecl 0x2 <col:3, col:9> col:7 'class Out':'Out'
-| `-FieldDecl 0x3 <line:4:3, col:7> col:7 x 'int'
-";
-        let out = "\
-`-CXXRecordDecl 0x4 <line:10:1, line:11:1> line:10:7 class Out definition
-  `-CXXMethodDecl 0x5 <line:12:3, col:9> col:7 put 'void ()'
-";
-        assert_eq!(at_risk(friend.as_bytes(), &HashSet::new()).unwrap(), "x\t+Out\n");
-        assert_eq!(at_risk(format!("{friend}{out}").as_bytes(), &HashSet::new()).unwrap(), "x\tOut::put\n");
-    }
-}
+mod tests;

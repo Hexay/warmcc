@@ -4,7 +4,9 @@ use std::io::IsTerminal;
 
 /// Whether to colour messages, for compiler flags that may say so themselves.
 pub fn coloured(flags: &[String]) -> bool {
-    let terminal = std::io::stderr().is_terminal() && std::env::var_os("TERM").is_some_and(|t| t != "dumb");
+    let unwanted = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+    let terminal =
+        std::io::stderr().is_terminal() && std::env::var_os("TERM").is_some_and(|t| t != "dumb") && !unwanted;
     let asked = flags.iter().rev().find_map(|f| match f.as_str() {
         "-fdiagnostics-color=auto" => Some(terminal),
         "-fcolor-diagnostics" | "-fdiagnostics-color" | "-fdiagnostics-color=always" => Some(true),
@@ -70,14 +72,22 @@ pub fn reach(text: &[u8], columns: usize) -> bool {
     text.split(|b| *b == b'\n').any(|l| l.len() + 10 > columns)
 }
 
-/// Whether the messages would not read as in a normal compile: clang keeps some warnings for the end of a file, and
-/// names the files that include a header only if the message before was not about the same one.
-pub fn out_of_order(saved: &[u8], fresh: &[u8]) -> bool {
-    const TAG: &[u8] = b"-Wunused-local-typedef";
-    let count = |text: &[u8]| text.windows(TAG.len()).filter(|w| *w == TAG).count();
-    let compiler = without_colour(&fresh[about_unused_arguments(fresh)..]);
-    let follows_a_header = !saved.is_empty() && compiler.starts_with(b"In file included from ");
-    count(fresh) > 1 || (!compiler.is_empty() && count(saved) > 0) || follows_a_header
+/// Clang gives these at the end of a file, whether they are about a header or the source.
+const LATE: &[&str] =
+    &["-Wunused-local-typedef", "-Wundefined-inline", "-Wundefined-internal", "-Wundefined-func-template"];
+
+/// Clang gives these while it still reads the preamble, before most warnings about headers.
+const EARLY: &[&str] = &["-W#pragma-messages", "-W#warnings"];
+
+/// Whether the messages would not read as in a normal compile. Besides their order, clang names the files that include
+/// a header only if the message before was not about the same one, and counts lines that `##` makes from the start.
+pub fn differ(saved: &[u8], fresh: &[u8]) -> bool {
+    let [saved, fresh] = [saved, &fresh[about_unused_arguments(fresh)..]].map(without_colour);
+    let [saved, fresh] = [&saved, &fresh].map(|t| String::from_utf8_lossy(t));
+    let count = |text: &str, tags: &[&str]| tags.iter().map(|t| text.matches(t).count()).sum::<usize>();
+    let after_others = !saved.is_empty() && (count(&fresh, EARLY) > 0 || fresh.contains("In file included from "));
+    let late = count(&fresh, LATE) > 1 || (!fresh.is_empty() && count(&saved, LATE) > 0);
+    after_others || late || fresh.contains("<scratch space>")
 }
 
 /// Length and number of the first lines that warn about no file, such as `-Wpoison-system-directories`. Every compile

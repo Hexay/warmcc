@@ -3,29 +3,11 @@
 #[allow(dead_code)]
 mod common;
 
-use common::Project;
+use common::{Project, assert_plain_and_same, project};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-
-fn project(name: &str, flags: &[&'static str], header: &str) -> Project {
-    let mut p = Project::new(name, flags, header);
-    p.includes = "#include \"h.h\"";
-    p
-}
-
-/// Compiles `body` and expects what plain clang gives, by a normal compile for this reason.
-fn assert_plain_and_same(p: &Project, body: &str, reason: &str) {
-    p.body(body);
-    let (_, why, ours) = p.warmcc();
-    assert_eq!(why, reason, "{:?}", p.dir);
-    let clangs = p.command(None, "p.o");
-    assert_eq!((ours.status.code(), ours.stderr), (clangs.status.code(), clangs.stderr));
-    if ours.status.success() {
-        assert!(p.read("w.o") == p.read("p.o") && p.read("w.o.d") == p.read("p.o.d"), "{:?}", p.dir);
-    }
-}
 
 #[test]
 fn a_private_field_that_becomes_unused_still_warns() {
@@ -147,7 +129,7 @@ fn messages_come_in_clangs_order() {
     let header = "inline int t() { typedef int T; int unused; return 1; }\n";
     let p = project("order", &["-Wall", "-lm"], header);
     p.warm_up();
-    assert_plain_and_same(&p, "int f() { typedef int T; return t(); }", "warnings in another order");
+    assert_plain_and_same(&p, "int f() { typedef int T; return t(); }", "warnings would read differently");
     let p = project("order-kept", &["-Wall", "-lm"], "inline int t() { int unused; return 1; }\n");
     p.warm_up();
     p.assert_warm_and_same("int f() { typedef int T; return t(); }");

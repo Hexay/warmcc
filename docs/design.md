@@ -48,7 +48,10 @@ before each reuse. It also compares everything on disk at the start and end of t
 about a file name warmcc cannot work out are refused.
 
 **Messages.** Warnings from the headers are saved and shown again. If they would be wrapped to fit the terminal, or
-would come in another order, the file is compiled normally.
+would read differently together with the source's own, the file is compiled normally.
+
+**Stopping.** If warmcc is told to stop, or is killed on Linux, it stops Clang too and ends the same way. An object
+written afterwards would look finished to the next `make`.
 
 **Header names.** Clang stores the header `inc/./a.h` as `/project/inc/a.h`. That would show in messages, and in what
 `assert` and `std::source_location` report from templates. warmcc puts the original names back. If a header is included under two names and it is not clear
@@ -100,6 +103,7 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
   a header included later uses the macro, its warning is lost.
 - A private field that becomes unused gets no warning if something else of the same name is still used in that file, or if
   the class's functions are defined by a macro or through another name for the class.
+- If a source reads itself with `#embed __FILE__`, its second entry in the dependency file is missing.
 - Headers that define ordinary functions, such as `-inl.h` files, are often refused: Clang emits those functions in
   another order from a precompiled header.
 - If a build rewrites a header every time, even one only named in `__has_include`, files that depend on it never stay

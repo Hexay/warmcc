@@ -58,6 +58,13 @@ impl Paths {
         std::iter::once("-fno-file-reproducible".into()).chain(self.0.iter().map(map)).collect()
     }
 
+    /// Whether an object holds a stored name after all, as UndefinedBehaviorSanitizer makes it.
+    pub fn remain_in(&self, object: &[u8]) -> bool {
+        let slashes = object.iter().enumerate().filter(|(_, b)| **b == b'/').map(|(i, _)| &object[i..]);
+        let mut slashes = slashes.filter(|_| !self.is_empty());
+        slashes.any(|rest| self.0.keys().any(|stored| rest.starts_with(stored.as_bytes())))
+    }
+
     /// Puts the original names back into clang's messages, where a line number follows each.
     pub fn restore(&self, messages: Vec<u8>) -> Vec<u8> {
         let Ok(mut text) = String::from_utf8(messages.clone()) else { return messages };

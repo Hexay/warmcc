@@ -127,3 +127,22 @@ impl Drop for Project {
 }
 
 pub const HEADER: &str = "#pragma once\n#include <string>\ninline int f() { return 1; }\nstatic int from_header;\n";
+
+/// A project whose source includes only `h.h`.
+pub fn project(name: &str, flags: &[&'static str], header: &str) -> Project {
+    let mut p = Project::new(name, flags, header);
+    p.includes = "#include \"h.h\"";
+    p
+}
+
+/// Compiles `body` and expects what plain clang gives, by a normal compile for this reason.
+pub fn assert_plain_and_same(p: &Project, body: &str, reason: &str) {
+    p.body(body);
+    let (_, why, ours) = p.warmcc();
+    assert_eq!(why, reason, "{:?}", p.dir);
+    let clangs = p.command(None, "p.o");
+    assert_eq!((ours.status.code(), ours.stderr), (clangs.status.code(), clangs.stderr));
+    if ours.status.success() {
+        assert!(p.read("w.o") == p.read("p.o") && p.read("w.o.d") == p.read("p.o.d"), "{:?}", p.dir);
+    }
+}

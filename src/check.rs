@@ -6,7 +6,7 @@ use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::normalised;
 use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{args, deps, fields, pragmas, search};
+use crate::{args, child, deps, fields, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -21,8 +21,12 @@ fn contains(text: &[u8], needle: &str) -> bool {
     text.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
-fn if_ok(out: Output) -> Option<Output> {
-    out.status.success().then_some(out)
+/// `None` if clang rejects the input. A failure for any other reason must not be held against a header.
+fn if_ok(out: Output) -> io::Result<Option<Output>> {
+    if child::was_stopped(out.status) || contains(&out.stderr, "No space left on device") {
+        return Err(io::Error::other("clang was stopped, or the disk is full"));
+    }
+    Ok(out.status.success().then_some(out))
 }
 
 /// As C++ and as YAML.
@@ -92,7 +96,7 @@ impl Job {
         fs::write(dir.join("warnings"), &out.stderr)?;
         // A byte order mark would move the columns that these warnings name.
         let moved = self.source.starts_with(BYTE_ORDER_MARK) && !out.stderr.is_empty();
-        Ok(out.status.success() && !moved)
+        Ok(if_ok(out)?.is_some() && !moved)
     }
 
     /// Saves the header names that a PCH changes. False if the original ones cannot be put back.
@@ -101,7 +105,9 @@ impl Job {
         paths.save(dir)?;
         // Clang applies only one mapping to a name, so ours would replace the user's.
         let mapped = |f: &String| f.starts_with("-fmacro-prefix-map") || f.starts_with("-ffile-prefix-map");
-        Ok(paths.is_empty() || !self.compile.shared.iter().any(mapped))
+        // An attribute that puts the header name where neither a mapping nor `Paths::remain_in` reaches.
+        let annotated = preprocessed.contains("annotate");
+        Ok(paths.is_empty() || !(annotated || self.compile.shared.iter().any(mapped)))
     }
 
     /// The text after preprocessing, with a mark wherever the date or time is used. Leaves every header in `p.d`.
@@ -112,7 +118,7 @@ impl Job {
         c.args(["__DATE__", "__TIME__", "__TIMESTAMP__"].map(|m| format!("-D{m}=\"{TIME_MARK}\"")));
         c.args(self.forced_includes()).args(["-w", "-E", "-o", "-", "-MD", "-MT", "x", "-MF"]).arg(dir.join("p.d"));
         c.args(["-x", "c++"]).args(self.in_place_of_source(&probe));
-        Ok(if_ok(c.output()?))
+        if_ok(c.output()?)
     }
 
     /// Compiles the preamble as a file of its own, with and without the PCH, and compares the unoptimised IR.
@@ -121,7 +127,7 @@ impl Job {
     fn behaves_the_same(&self, dir: &Path, len: usize) -> io::Result<bool> {
         let run = |c: &mut Command| {
             c.args(["-w", "-g0", "-Xclang", "-disable-llvm-passes", "-S", "-emit-llvm", "-o", "-", "-x", "c++"]);
-            c.args(self.in_place_of_source(&dir.join("probe.cc"))).output().map(if_ok)
+            c.args(self.in_place_of_source(&dir.join("probe.cc"))).output().and_then(if_ok)
         };
         let mut cold = self.clang();
         cold.args(self.forced_includes()).args(["-MMD", "-MT", "x", "-MF"]).arg(dir.join("user.d"));
@@ -134,14 +140,17 @@ impl Job {
     /// Looks for the macro pragmas that neither preprocessed text nor a PCH shows. Leaves the macros that clang warns
     /// about when they are used in `marked`.
     fn macros_are_kept(&self, dir: &Path, preamble: &[u8], headers: &[String]) -> io::Result<bool> {
-        let (mut pushed, mut marked) = (BTreeSet::new(), BTreeSet::new());
+        let (mut pushed, mut marked, mut texts) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
         for path in headers {
             let text = normalised(&fs::read(path)?);
-            let readable = pragmas::marked_macros(&text, &mut marked) && pragmas::pushed_macros(&text, &mut pushed);
-            if !readable || pragmas::sets_state(&text) {
+            texts.push(text);
+            let text = &texts[texts.len() - 1];
+            let readable = pragmas::marked_macros(text, &mut marked) && pragmas::pushed_macros(text, &mut pushed);
+            if !readable || pragmas::sets_state(text) {
                 return Ok(false);
             }
         }
+        pragmas::add_users(&texts, &mut marked);
         fs::write(dir.join("marked"), marked.into_iter().collect::<Vec<_>>().join("\n"))?;
         if pushed.is_empty() {
             return Ok(true);
@@ -181,9 +190,12 @@ impl Job {
         let output =
             io::BufReader::with_capacity(1 << 18, dump.stdout.take().ok_or_else(|| io::Error::other("no output"))?);
         let at_risk = fields::at_risk(output, &system_files(preprocessed));
-        let finished = dump.wait()?.success();
+        let finished = dump.wait()?;
+        if child::was_stopped(finished) {
+            return Err(io::Error::other("clang was stopped"));
+        }
         fs::write(list, at_risk?)?;
-        Ok(finished && !contains(&fs::read(dir.join("field-warnings"))?, "[-Wunused-private-field]"))
+        Ok(finished.success() && !contains(&fs::read(dir.join("field-warnings"))?, "[-Wunused-private-field]"))
     }
 
     fn plan(&self) -> Option<Plan> {

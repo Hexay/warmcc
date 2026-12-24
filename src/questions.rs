@@ -7,9 +7,9 @@ const QUESTIONS: [&str; 3] = ["__has_include", "__has_include_next", "__has_embe
 
 /// A `#define`.
 pub struct Macro<'a> {
-    name: &'a str,
+    pub name: &'a str,
     parameter: Option<&'a str>,
-    body: &'a str,
+    pub body: &'a str,
 }
 
 impl<'a> Macro<'a> {

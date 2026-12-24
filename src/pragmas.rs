@@ -1,6 +1,7 @@
 //! Pragmas whose effect reaches past the headers but is lost, or changed, by a precompiled header.
 
-use crate::text::first_word;
+use crate::questions::Macro;
+use crate::text::{first_word, is_word};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Harmless, or saved by clang in the precompiled header.
@@ -61,14 +62,34 @@ pub fn unsafe_one(preprocessed: &str) -> Option<String> {
 const PARTLY_LOST: [&str; 2] = ["\"-Wunused-macros", "\"-Weverything"];
 
 /// True if a header does something that a precompiled header forgets: writes the pragma that clang otherwise only
-/// prints, removes a macro that is built in, or turns on a warning about the macros of the source.
+/// prints, removes a macro that is built in, turns on a warning about the macros of the source, or declares an `operator new`
+/// that is told the type.
 pub fn sets_state(header: &str) -> bool {
     header.contains("__set_pp_state")
+        || header.split("operator").skip(1).any(allocates_by_type)
         || header.lines().any(|line| {
             let turns_on = line.contains("diagnostic warning") || line.contains("diagnostic error");
             let undefined = line.trim_start().strip_prefix('#').and_then(|l| l.trim_start().strip_prefix("undef "));
             (turns_on && PARTLY_LOST.iter().any(|w| line.contains(w))) || undefined.is_some_and(is_built_in)
         })
+}
+
+/// `new(std::type_identity<T>, ...)`: clang forgets that such a function is there.
+fn allocates_by_type(after_operator: &str) -> bool {
+    let declared = &after_operator[..after_operator.find([';', '{']).unwrap_or(after_operator.len())];
+    matches!(first_word(declared.trim_start()), "new" | "delete") && declared.contains("type_identity")
+}
+
+/// Adds the macros that use one of `names`, directly or through each other.
+pub fn add_users(headers: &[String], names: &mut BTreeSet<String>) {
+    let macros: Vec<_> = headers.iter().flat_map(|h| h.lines()).filter_map(Macro::read).collect();
+    let mut before = 0;
+    while names.len() > before {
+        before = names.len();
+        let uses = |m: &&Macro| m.body.split(|c| !is_word(c)).any(|w| names.contains(w));
+        let users: Vec<_> = macros.iter().filter(uses).map(|m| m.name.to_owned()).collect();
+        names.extend(users);
+    }
 }
 
 fn is_built_in(name: &str) -> bool {

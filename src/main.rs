@@ -3,6 +3,7 @@
 mod args;
 mod cache;
 mod check;
+mod child;
 mod completes;
 mod deps;
 mod fields;
@@ -105,7 +106,7 @@ fn prepare(compile: Compile) -> Result<(Cache, Job), String> {
         return Err("CC_PRINT_ or CCC_OVERRIDE_OPTIONS is set".into());
     }
     let compiler = warm::find_compiler(&compile.compiler).ok_or("compiler not found")?;
-    let id = format!("{compiler:?} {}", deps::stamp(&compiler).ok_or("compiler not readable")?);
+    let mut id = format!("{compiler:?} {}", deps::stamp(&compiler).ok_or("compiler not readable")?);
     let cache = Cache::open().map_err(|e| e.to_string())?;
     let is_clang = cache.is_clang(&warm::hash(&[id.as_bytes()]), || {
         // A script may take flags from places that are not tracked.
@@ -119,6 +120,9 @@ fn prepare(compile: Compile) -> Result<(Cache, Job), String> {
     });
     if !is_clang {
         return Err("compiler is not clang, or is a script".into());
+    }
+    for library in cache.compiler_libraries(&warm::hash(&[id.as_bytes()]), &compiler) {
+        id += &format!(" {:?}", deps::stamp(&library));
     }
     Ok((cache, Job::new(compile, &id)?))
 }
@@ -142,7 +146,7 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
     let object = || names::in_object(&job.compile.object);
     let warm_names = (why == warm::NEW_NAMES).then(object).flatten();
     let started = Instant::now();
-    let status = match Command::new(&argv[0]).args(&argv[1..]).status() {
+    let status = match child::status(Command::new(&argv[0]).args(&argv[1..])) {
         Ok(status) => status,
         Err(e) => {
             eprintln!("warmcc: cannot run {:?}: {e}", argv[0]);

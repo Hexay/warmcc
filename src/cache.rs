@@ -202,6 +202,25 @@ impl Cache {
         })
     }
 
+    /// The libraries beside a compiler that hold most of it, found once for each compiler.
+    pub fn compiler_libraries(&self, compiler_key: &str, compiler: &Path) -> Vec<PathBuf> {
+        let name = format!("{compiler_key}.libraries");
+        let known = fs::read_to_string(self.root.join("compilers").join(&name)).ok();
+        let known = known.unwrap_or_else(|| {
+            let folder = compiler.parent().and_then(Path::parent).map(|p| p.join("lib")).unwrap_or_default();
+            let files = fs::read_dir(&folder).into_iter().flatten().flatten();
+            let files = files.filter_map(|e| e.file_name().into_string().ok());
+            let mut ours: Vec<_> =
+                files.filter(|n| n.starts_with("libclang-cpp") || n.starts_with("libLLVM")).collect();
+            ours.sort();
+            let text =
+                ours.iter().filter_map(|n| folder.join(n).to_str().map(|p| format!("{p}\n"))).collect::<String>();
+            let _ = self.write("compilers", &name, &text);
+            text
+        });
+        known.lines().map(PathBuf::from).collect()
+    }
+
     /// True if a warm compile used or built this entry in the last few hours.
     pub fn used_recently(&self, key: &str) -> bool {
         !older_than(&self.root.join("entries").join(key), RECENT)
@@ -218,7 +237,7 @@ impl Cache {
 
     fn write(&self, sub: &str, name: &str, text: &str) -> io::Result<()> {
         let tmp = self.root.join(sub).join(format!(".{name}.{}", std::process::id()));
-        fs::write(&tmp, text)?;
+        fs::write(&tmp, text).inspect_err(|_| drop(fs::remove_file(&tmp)))?;
         fs::rename(tmp, self.root.join(sub).join(name))
     }
 
@@ -227,6 +246,12 @@ impl Cache {
         for part in ["entries", "last", "names"] {
             let old = self.names(part).into_iter().map(|n| self.root.join(part).join(n));
             old.filter(|p| older_than(p, ABANDONED)).for_each(|p| drop(fs::remove_file(p)));
+        }
+        // Left by a write that a full disk or a signal cut short.
+        for part in PARTS {
+            let files = fs::read_dir(self.root.join(part)).into_iter().flatten().flatten().map(|e| e.path());
+            let hidden = files.filter(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b".")));
+            hidden.filter(|p| older_than(p, RECENT)).for_each(|p| drop(fs::remove_file(p)));
         }
         let used: HashSet<_> = self.names("entries").iter().filter_map(|k| self.load(k)?.dir).collect();
         let dirs = self.names("pch").into_iter().map(|n| self.root.join("pch").join(n));
