@@ -57,6 +57,7 @@ Time to recompile one file after a small edit, debug build:
 | JsonCpp\* | 1.3x | 5 of 5 files | |
 | range-v3 | 1.3x | 51 of 51 files | |
 | simdjson | 1.3x | 49 of 49 files | |
+| Eigen (examples) | 1.2x | 24 of 24 files | |
 | GoogleTest | 1.2x | 57 of 57 files | |
 | toml++\* | 1.2x | 46 of 46 files | |
 | nlohmann/json | 1.1x | 58 of 58 files | |
