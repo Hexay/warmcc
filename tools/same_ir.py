@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 
+from edits import restore_when_stopped, restored, write
+
 PRIVATE = re.compile(r"(@[\w.$]+) = private (.*)")
 NAME = re.compile(r"@[\w.$]+")
 # Attribute groups and metadata are only numbered.
@@ -42,20 +44,14 @@ def build_pch(warmcc, command, entry, folder):
     """warmcc only prepares a header for a file that was edited, so this adds an empty line for a moment."""
     env = {**os.environ, "WARMCC_DIR": folder + "/cache", "WARMCC_LOG": folder + "/log"}
     source = os.path.join(entry["directory"], entry["file"])
-    original, times = open(source, "rb").read(), os.stat(source)
     compile_once = [warmcc, *command, "-c", "-o", folder + "/x.o"]
-    try:
+    with restored(source) as original:
         subprocess.run(compile_once, cwd=entry["directory"], env=env, capture_output=True)
-        with open(source, "ab") as f:
-            f.write(b"\n")
+        write(source, original + b"\n")
         subprocess.run(compile_once, cwd=entry["directory"], env=env, capture_output=True)
         deadline = time.time() + 120
         while "build\t" not in open(folder + "/log").read() and time.time() < deadline:
             time.sleep(0.1)
-    finally:
-        with open(source, "wb") as f:
-            f.write(original)
-        os.utime(source, ns=(times.st_atime_ns, times.st_mtime_ns))
     found = glob.glob(folder + "/cache/pch/*/p.pch")
     return os.path.dirname(found[0]) if found else None
 
@@ -91,6 +87,7 @@ def compare(warmcc, entry):
 
 def main():
     warmcc, build, *ends = sys.argv[1:]
+    restore_when_stopped()
     for entry in json.load(open(build + "/compile_commands.json")):
         if entry["file"].endswith(tuple(ends)):
             print(f"{os.path.basename(entry['file'])}: {compare(os.path.abspath(warmcc), entry)}", flush=True)

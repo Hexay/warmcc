@@ -9,9 +9,12 @@ import sys
 import tempfile
 import time
 
+from edits import restore_when_stopped, restored, write
+
 
 def main():
     build, target, *sources = sys.argv[1:]
+    restore_when_stopped()
     with tempfile.TemporaryDirectory(dir=os.environ.get("BENCH_TMP")) as t:
         log = t + "/log"
         env = {**os.environ, "WARMCC_DIR": t + "/cache", "WARMCC_LOG": log}
@@ -23,13 +26,12 @@ def main():
 
         ninja()
         for src in sources:
-            original = open(src).read()
+            # Ninja must see the file change back, or it keeps the object of the last edit.
+            with restored(src, keep_time=False) as original:
 
-            def edit(n):
-                with open(src, "w") as f:
-                    f.write(f"{original}\nint warmcc_edit_{n}(int x) {{ return x * {n}; }}\n")
+                def edit(n):
+                    write(src, original + f"\nint warmcc_edit_{n}(int x) {{ return x * {n}; }}\n".encode())
 
-            try:
                 open(log, "w").close()
                 for n in (1, 2):
                     edit(n)
@@ -43,9 +45,6 @@ def main():
                 last = [x.split("\t") for x in open(log).read().splitlines() if x.startswith(("warm", "plain"))][-2]
                 warm, plain = min(times["warm"]), min(times["plain"])
                 print(f"{os.path.basename(src)}: {plain:.2f}s -> {warm:.2f}s, {plain / warm:.1f}x ({last[0]} {last[2]})", flush=True)
-            finally:
-                with open(src, "w") as f:
-                    f.write(original)
 
 
 if __name__ == "__main__":

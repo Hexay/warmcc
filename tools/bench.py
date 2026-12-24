@@ -17,6 +17,8 @@ import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
 
+from edits import restore_when_stopped, restored, write
+
 
 def code_sections(path):
     """Multiset of (name, contents) for every ELF section that is not debug info."""
@@ -50,9 +52,8 @@ def one(job):
     argv = shlex.split(entry["command"])
     if os.path.basename(argv[0]) == "warmcc":
         argv = argv[1:]
-    original = open(src).read()
     name = os.path.basename(src)
-    with tempfile.TemporaryDirectory(dir=os.environ.get("BENCH_TMP")) as t:
+    with tempfile.TemporaryDirectory(dir=os.environ.get("BENCH_TMP")) as t, restored(src) as original:
         log = t + "/log"
         env = {**os.environ, "WARMCC_DIR": t + "/cache", "WARMCC_LOG": log}
 
@@ -64,39 +65,42 @@ def one(job):
             return out + extra
 
         def edit(n):
-            with open(src, "w") as f:
-                f.write(f"{original}\nint warmcc_edit_{n}(int);\nint warmcc_edit_{n}(int x) {{ return x * {n}; }}\n")
+            write(src, original + f"\nint warmcc_edit_{n}(int);\nint warmcc_edit_{n}(int x) {{ return x * {n}; }}\n".encode())
 
-        try:
-            for n in (1, 2):
-                edit(n)
-                p, *_ = timed([warmcc, *command(t + "/w.o")], cwd, env)
-                if p.returncode:
-                    return name, "skipped: does not compile", None
-            deadline = time.time() + 90
-            while "build\t" not in open(log).read():
-                if time.time() > deadline or "warming" not in open(log).read():
-                    return name, "never warmed: " + open(log).read().splitlines()[-1].split("\t")[2], None
-                time.sleep(0.1)
-            edit(3)
-            warm, warm_wall, warm_cpu = timed([warmcc, *command(t + "/w.o")], cwd, env)
-            lines = [x.split("\t") for x in open(log).read().splitlines()]
-            if lines[-1][0] != "warm":
-                built = next(x[2] for x in lines if x[0] == "build")
-                return name, f"plain: {lines[-1][2]} ({built})", None
-            plain, plain_wall, plain_cpu = timed(command(t + "/p.o"), cwd, os.environ)
-            same = open(t + "/w.o", "rb").read() == open(t + "/p.o", "rb").read()
-            verdict = "identical file" if same else "identical code" if code_sections(t + "/w.o") == code_sections(t + "/p.o") else "DIFFERENT CODE"
-            if warm.stderr != plain.stderr:
-                verdict += ", DIFFERENT MESSAGES"
-            deps = [open(t + f"/{x}.o.d").read().split(":", 1)[1].split() if os.path.exists(t + f"/{x}.o.d") else None for x in "wp"]
-            if deps[0] != deps[1]:
-                verdict += ", DIFFERENT DEPFILE"
-            pch = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(t + "/cache/pch") for f in fs)
-            return name, verdict, (plain_wall, warm_wall, plain_cpu, warm_cpu, pch)
-        finally:
-            with open(src, "w") as f:
-                f.write(original)
+        for n in (1, 2):
+            edit(n)
+            p, *_ = timed([warmcc, *command(t + "/w.o")], cwd, env)
+            if p.returncode:
+                return name, "skipped: does not compile", None
+        deadline = time.time() + 90
+        while "build\t" not in open(log).read():
+            if time.time() > deadline or "warming" not in open(log).read():
+                return name, "never warmed: " + open(log).read().splitlines()[-1].split("\t")[2], None
+            time.sleep(0.1)
+        edit(3)
+        warm, warm_wall, warm_cpu = timed([warmcc, *command(t + "/w.o")], cwd, env)
+        lines = [x.split("\t") for x in open(log).read().splitlines()]
+        if lines[-1][0] != "warm":
+            built = next(x[2] for x in lines if x[0] == "build")
+            return name, f"plain: {lines[-1][2]} ({built})", None
+        plain, plain_wall, plain_cpu = timed(command(t + "/p.o"), cwd, os.environ)
+        same = open(t + "/w.o", "rb").read() == open(t + "/p.o", "rb").read()
+        verdict = "identical file" if same else "identical code" if code_sections(t + "/w.o") == code_sections(t + "/p.o") else "DIFFERENT CODE"
+        if warm.stderr != plain.stderr:
+            verdict += ", DIFFERENT MESSAGES"
+        deps = [open(t + f"/{x}.o.d").read().split(":", 1)[1].split() if os.path.exists(t + f"/{x}.o.d") else None for x in "wp"]
+        if deps[0] != deps[1]:
+            verdict += ", DIFFERENT DEPFILE"
+        pch = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(t + "/cache/pch") for f in fs)
+        return name, verdict, (plain_wall, warm_wall, plain_cpu, warm_cpu, pch)
+
+
+def work(job):
+    try:
+        return one(job)
+    except SystemExit:
+        # Stopped: do not start on the next file.
+        os._exit(1)
 
 
 def main():
@@ -108,8 +112,8 @@ def main():
     random.Random(5).shuffle(entries)
     jobs = [(os.path.abspath(warmcc), e, extra) for e in entries[:int(count)]]
     verdicts, rows = collections.Counter(), []
-    with ProcessPoolExecutor(int(workers)) as ex:
-        for name, verdict, row in ex.map(one, jobs):
+    with ProcessPoolExecutor(int(workers), initializer=restore_when_stopped) as ex:
+        for name, verdict, row in ex.map(work, jobs):
             verdicts[verdict] += 1
             if row:
                 rows.append(row)
