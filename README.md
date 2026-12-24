@@ -89,7 +89,7 @@ That comparison exists for a reason: Clang's own precompiled headers can
 
 ## Limits
 
-It is a young project, tested with Clang 18 and 20 to 23 on Linux and Apple Clang on macOS. The unreleased Clang 24
+It is a young project, tested with Clang 18 to 23 on Linux and Apple Clang on macOS. The unreleased Clang 24
 works too. It does not speed up clean builds, the first compile after a header edit, or GCC. Each file's headers take 10
 to 35 MB of disk, 10 GB in total by default.
 
