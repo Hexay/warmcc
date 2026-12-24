@@ -321,3 +321,22 @@ fn a_header_reached_by_a_second_name_is_noticed() {
         p.assert_same_object();
     }
 }
+
+#[test]
+fn a_guarded_header_may_have_two_names() {
+    let guarded =
+        "#ifndef T\n#define T\ntemplate <class X> const char* where(X) { return __builtin_FILE(); }\n#endif\n";
+    // Clang opens the header again if anything follows the guard. Before Clang 23 it kept the first name.
+    for (name, after) in [("skipped", "#define AFTER\n"), ("used", ";\n")] {
+        let p = Project::new(name, &[], "#include \"./t.h\"\n#include \"t.h\"\ninline int f() { return 1; }\n");
+        p.write("sub dir/t.h", &format!("{guarded}{after}"));
+        for body in ["int a;", "int b;"] {
+            p.body(body);
+            p.warmcc();
+        }
+        assert!(p.wait_for_builds(1) == "done" || name == "used");
+        p.body("const char* a = where(1);");
+        p.warmcc();
+        p.assert_same_object();
+    }
+}

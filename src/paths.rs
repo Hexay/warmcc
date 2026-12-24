@@ -16,20 +16,22 @@ pub struct Paths(BTreeMap<String, String>);
 impl Paths {
     /// Reads the names from the line markers in preprocessed text. `None` if one cannot be put back.
     pub fn changed(preprocessed: &str, directories: &[PathBuf]) -> Option<Self> {
-        let mut out = BTreeMap::new();
-        for name in preprocessed.lines().filter_map(marked_name).filter(|n| !n.starts_with('<')) {
-            for stored in directories.iter().map(|d| stored_name(&d.join(&name))) {
-                if stored.contains(['=', '\t', '\u{fffd}']) || name.contains('\t') {
+        let mut out: BTreeMap<String, Opened> = BTreeMap::new();
+        for file in opened_files(preprocessed).into_iter().filter(|f| !f.name.starts_with('<')) {
+            for stored in directories.iter().map(|d| stored_name(&d.join(&file.name))) {
+                if stored.contains(['=', '\t', '\u{fffd}']) || file.name.contains('\t') {
                     return None;
                 }
-                // The same file under two names: clang keeps only one.
-                if out.insert(stored, name.clone()).is_some_and(|other| other != name) {
-                    return None;
+                // Under two names clang keeps only one. That is fine if the include guard skipped all of the other.
+                match out.get(&stored) {
+                    Some(o) if o.name != file.name && o.has_text == file.has_text => return None,
+                    Some(o) if o.has_text => {}
+                    _ => drop(out.insert(stored, file.clone())),
                 }
             }
         }
-        out.retain(|stored, name| stored != name);
-        Some(Self(out))
+        out.retain(|stored, file| *stored != file.name);
+        Some(Self(out.into_iter().map(|(stored, file)| (stored, file.name)).collect()))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -66,6 +68,38 @@ impl Paths {
     }
 }
 
+#[derive(Clone)]
+struct Opened {
+    name: String,
+    /// Whether anything came from it, or from a file it includes.
+    has_text: bool,
+}
+
+/// Every opening of a file, from line markers: `1` at the end enters a file and `2` returns to one.
+fn opened_files(preprocessed: &str) -> Vec<Opened> {
+    let (mut files, mut stack): (Vec<Opened>, Vec<usize>) = (Vec::new(), Vec::new());
+    for line in preprocessed.lines() {
+        if let Some(name) = marked_name(line) {
+            let flags: Vec<_> = line.rsplit('"').next().unwrap_or_default().split(' ').collect();
+            if flags.contains(&"2") {
+                stack.pop();
+            }
+            if flags.contains(&"1") || stack.last().is_none_or(|&i| files[i].name != name) {
+                stack.push(files.len());
+                files.push(Opened { name, has_text: false });
+            }
+        } else if !line.trim().is_empty() {
+            for &i in stack.iter().rev() {
+                if files[i].has_text {
+                    break;
+                }
+                files[i].has_text = true;
+            }
+        }
+    }
+    files
+}
+
 /// The file in `# 12 "a.h" 1`.
 fn marked_name(line: &str) -> Option<String> {
     let rest = line.strip_prefix("# ")?.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(" \"")?;
@@ -99,6 +133,18 @@ mod tests {
         let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
         assert_eq!(changed(text).unwrap(), [pair("/p/inc/../b.h", "inc/../b.h"), pair("/q/c \"d.h", "/q/./c \"d.h")]);
         assert!(changed("# 1 \"./a.h\" 1\n# 1 \"a.h\" 1\n").is_none());
+    }
+
+    #[test]
+    fn a_second_name_matters_only_if_it_adds_something() {
+        let open = |name: &str, text: &str| format!("# 1 \"{name}\" 1\n{text}\n# 2 \"m.cc\" 2\n");
+        let kept = Some(vec![("/p/a.h".to_owned(), "./a.h".to_owned()), ("/p/m.cc".to_owned(), "m.cc".to_owned())]);
+        let start = "# 1 \"m.cc\"\n";
+        assert_eq!(changed(&format!("{start}{}{}", open("./a.h", "int x;"), open("a.h", ""))), kept);
+        assert_eq!(changed(&format!("{start}{}{}", open("a.h", ""), open("./a.h", "int x;"))), kept);
+        assert_eq!(changed(&format!("{start}{}{}", open("./a.h", "int x;"), open("a.h", "int y;"))), None);
+        let nested = open("a.h", "# 1 \"b.h\" 1\nint y;\n# 2 \"a.h\" 2");
+        assert_eq!(changed(&format!("{start}{}{nested}", open("./a.h", "int x;"))), None);
     }
 
     #[test]
