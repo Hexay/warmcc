@@ -12,6 +12,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04, llvm: 18 }
+          - { os: ubuntu-24.04, llvm: 19 }
           - { os: ubuntu-24.04, llvm: 20 }
           - { os: ubuntu-24.04, llvm: 21 }
           - { os: ubuntu-24.04, llvm: 22 }

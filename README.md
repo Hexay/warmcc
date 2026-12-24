@@ -3,7 +3,7 @@
 Faster C++ rebuilds with the Clang you already have.
 
 When you edit a `.cpp` file, most of the compile time goes to parsing the same headers again. warmcc remembers them,
-so only your code is compiled. In debug builds that makes a recompile about 2 to 3 times faster, with the same
+so only your code is compiled. In debug builds that typically makes a recompile 1.3 to 3 times faster, with the same
 machine code out.
 
 ## Use it
