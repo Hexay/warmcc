@@ -34,6 +34,7 @@ fn summarise(history: &str) -> String {
     let (mut warm, mut warm_ms, mut plain, mut plain_ms, mut saved_ms) = (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut last_plain: HashMap<&str, u64> = HashMap::new();
     let mut reasons: HashMap<&str, u64> = HashMap::new();
+    let mut blocked_by: HashMap<&str, &str> = HashMap::new();
     for line in history.lines() {
         let fields: Vec<_> = line.splitn(4, '\t').collect();
         let [what, ms, why, source] = fields[..] else { continue };
@@ -48,6 +49,14 @@ fn summarise(history: &str) -> String {
                 last_plain.insert(source, ms);
                 *reasons.entry(explain(why)).or_default() += 1;
             }
+            "build" => {
+                let culprit = why.strip_prefix("refused at ").or(why.strip_prefix("partial, up to "));
+                match culprit {
+                    Some(line) => drop(blocked_by.insert(source, line)),
+                    None if why == "done" => drop(blocked_by.remove(source)),
+                    None => {}
+                }
+            }
             "skipped" => *reasons.entry(explain(why)).or_default() += 1,
             _ => {}
         }
@@ -59,13 +68,17 @@ fn summarise(history: &str) -> String {
         average(plain_ms, plain),
         minutes(saved_ms / 1000),
     );
-    let mut reasons: Vec<_> = reasons.into_iter().collect();
-    reasons.sort_by_key(|&(why, n)| (std::cmp::Reverse(n), why));
-    if !reasons.is_empty() {
-        out += "Why compiles were not warm\n";
-        out.extend(reasons.iter().map(|(why, n)| format!("  {n:>6} {why}\n")));
-    }
-    out
+    out += &ranked("Why compiles were not warm", reasons);
+    let mut lines: HashMap<&str, u64> = HashMap::new();
+    blocked_by.into_values().for_each(|line| *lines.entry(line).or_default() += 1);
+    out + &ranked("Files held back by a header (see docs/clang-init-order.md)", lines)
+}
+
+fn ranked(title: &str, counts: HashMap<&str, u64>) -> String {
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_by_key(|&(what, n)| (std::cmp::Reverse(n), what));
+    let title = if counts.is_empty() { String::new() } else { format!("{title}\n") };
+    title + &counts.iter().map(|(what, n)| format!("  {n:>6} {what}\n")).collect::<String>()
 }
 
 fn minutes(seconds: u64) -> String {
@@ -86,6 +99,13 @@ fn explain(why: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::summarise;
+
+    #[test]
+    fn names_the_header_that_holds_files_back_until_it_is_fixed() {
+        let bad = "build\t1\trefused at #include \"b.h\"\ta.cc\n";
+        assert!(summarise(bad).contains("1 #include \"b.h\""));
+        assert!(!summarise(&format!("{bad}build\t1\tdone\ta.cc\n")).contains("b.h"));
+    }
 
     #[test]
     fn counts_time_saved_against_the_last_normal_compile() {

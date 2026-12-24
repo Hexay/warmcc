@@ -1,7 +1,7 @@
 # Clang precompiled headers can reorder globals
 
 C++ initializes the globals of a file in the order they are defined. When they come from a precompiled header, Clang
-21 and 22 can use a different order, so one global may read another before it exists.
+18 to 22 can use a different order, so one global may read another before it exists.
 
 ```cpp
 struct S { int v; S(int x) : v(x) {} ~S() {} };
@@ -17,4 +17,5 @@ It happens when a namespace is reopened, inside `extern "C"` blocks, and when gl
 globals outside it. This is stock Clang, without warmcc. Run [`clang-init-order.sh`](clang-init-order.sh) to see it,
 or `tools/init_order.py` to test a header of your own.
 
-warmcc compares both ways of compiling a header block before using it, and leaves out headers that differ.
+warmcc compares both ways of compiling a header block before using it, and leaves out headers that differ. `warmcc --stats` names them. Globals
+marked `constexpr` are not affected, because nothing runs at startup to initialize them.

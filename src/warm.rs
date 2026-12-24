@@ -80,17 +80,23 @@ impl Job {
     pub fn build(&self, cache: &Cache) -> io::Result<String> {
         let started = SystemTime::now();
         let dir = cache.new_pch_dir(&self.key)?;
-        let entry = self.longest_usable(&dir, started);
-        if !matches!(&entry, Ok(Entry { dir: Some(_), .. })) {
+        let result = self.longest_usable(&dir, started);
+        if !matches!(&result, Ok((Entry { dir: Some(_), .. }, _))) {
             fs::remove_dir_all(&dir)?;
         }
-        let entry = entry?;
+        let (entry, culprit) = result?;
         cache.store(&self.key, &entry)?;
         Ok(match &entry.dir {
-            None => "refused".into(),
-            Some(_) if entry.preamble_len == self.full_len() => "done".into(),
-            Some(_) => format!("partial, {} of {} bytes", entry.preamble_len, self.full_len()),
+            _ if culprit.is_empty() => "done".into(),
+            None => format!("refused at {culprit}"),
+            Some(_) => format!("partial, up to {culprit}"),
         })
+    }
+
+    /// The line that ends at a cut.
+    fn line_before(&self, cut: usize) -> String {
+        let text = String::from_utf8_lossy(&self.source[..cut]);
+        text.lines().next_back().unwrap_or_default().trim().replace('\t', " ")
     }
 
     fn full_len(&self) -> usize {
@@ -98,11 +104,11 @@ impl Job {
     }
 
     /// Bisects `cuts`, assuming that once a header spoils the preamble every longer one is spoiled too. The result
-    /// has itself been checked, so a wrong assumption only costs speed.
-    fn longest_usable(&self, dir: &Path, started: SystemTime) -> io::Result<Entry> {
+    /// has itself been checked, so a wrong assumption only costs speed. Also names the line that spoils the rest.
+    fn longest_usable(&self, dir: &Path, started: SystemTime) -> io::Result<(Entry, String)> {
         let full = self.build_in(dir, self.full_len(), started)?;
         if full.dir.is_some() {
-            return Ok(full);
+            return Ok((full, String::new()));
         }
         let (mut good, mut bad, mut best) = (0, self.cuts.len() - 1, None);
         while good < bad {
@@ -114,7 +120,8 @@ impl Job {
                 bad = mid;
             }
         }
-        best.map_or(Ok(full), |len| self.build_in(dir, len, started))
+        let entry = best.map_or(Ok(full), |len| self.build_in(dir, len, started))?;
+        Ok((entry, self.line_before(self.cuts[bad])))
     }
 
     fn build_in(&self, dir: &Path, len: usize, started: SystemTime) -> io::Result<Entry> {

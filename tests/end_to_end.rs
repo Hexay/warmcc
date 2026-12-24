@@ -194,7 +194,7 @@ fn a_new_header_that_shadows_an_old_one_is_noticed() {
 fn headers_that_embed_the_time_are_refused() {
     for (name, flags) in [("time", &["-O0"][..]), ("time-quiet", &["-O0", "-w", "-Werror"])] {
         let p = Project::new(name, flags, "#pragma once\ninline const char* built() { return __TIME__; }\n");
-        p.warm_up_expecting("refused");
+        p.warm_up_expecting("refused at #include \"h.h\"");
     }
 }
 
@@ -220,7 +220,7 @@ fn a_reordering_header_is_left_out_of_the_preamble() {
     p.warmcc();
     edit("int b;");
     p.warmcc();
-    assert_eq!(p.wait_for_builds(1), "partial, 15 of 32 bytes");
+    assert_eq!(p.wait_for_builds(1), "partial, up to #include \"bad.h\"");
     edit("int c = n::area.v;");
     assert_eq!(p.warmcc().0, "warm");
     p.assert_same_object();
@@ -229,7 +229,7 @@ fn a_reordering_header_is_left_out_of_the_preamble() {
 #[test]
 fn a_file_with_only_a_reordering_header_is_refused() {
     let p = Project::new("refused", &["-O0"], REORDERED.trim_start_matches("#include \"h.h\"\n"));
-    p.warm_up_expecting("refused");
+    p.warm_up_expecting("refused at #include \"h.h\"");
     p.body("int g;");
     assert_eq!(p.warmcc().1, "headers refused");
     p.assert_same_object();
