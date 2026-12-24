@@ -292,3 +292,22 @@ fn header_names_inside_templates_are_kept() {
     p.warm_up();
     p.assert_warm_and_same("const char* g[] = {d(1), r(1), s(1), __FILE__}; int i = bad_d(1) + bad_r(1) + bad_s(1);");
 }
+
+#[test]
+fn a_header_reached_by_a_second_name_is_noticed() {
+    for deps in [&["-MD"][..], &[]] {
+        let mut p = Project::new("second-name", &["-Isub dir"], "");
+        p.deps = deps;
+        p.includes = "#include \"t.h\"";
+        let header =
+            "#ifndef T\n#define T\ntemplate <class X> const char* where(X) { return __builtin_FILE(); }\n#endif\n";
+        p.write("sub dir/t.h", header);
+        p.write("sub dir/deep/late.h", "#include \"../t.h\"\n");
+        p.warm_up();
+        p.body("const char* a = where(1);");
+        assert_eq!(p.warmcc().0, "warm");
+        p.body("int b;\n#include \"deep/late.h\"\nconst char* a = where(1);");
+        assert_eq!(p.warmcc().1, "reaches a header by a second name");
+        p.assert_same_object();
+    }
+}

@@ -92,7 +92,12 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
             _ if starts(LATER_PREFIXES, arg) => {}
             _ if one_of(TAKES_VALUE, arg) => {
                 let v = value()?;
-                if arg == "-Xclang" && (!v.starts_with("-f") || starts(REFUSED_PREFIXES, v) || v.contains("dump")) {
+                // `-Xclang -mllvm -Xclang x` is a longer way to write `-mllvm x`.
+                let for_llvm = v == "-mllvm" || out.shared.ends_with(&["-Xclang".to_owned(), "-mllvm".to_owned()]);
+                if arg == "-Xclang"
+                    && !for_llvm
+                    && (!v.starts_with("-f") || starts(REFUSED_PREFIXES, v) || v.contains("dump"))
+                {
                     refused = refused.or(Some(format!("flag -Xclang {v}")));
                 }
                 archs += usize::from(arg == "-arch");
@@ -207,6 +212,7 @@ mod tests {
             ("clang++ -arch arm64 -arch x86_64 -c a.cc -o a.o", "several -arch flags"),
             ("clang++ -Xclang -include-pch -Xclang p -c a.cc -o a.o", "flag -Xclang -include-pch"),
             ("clang++ -Xclang -fdump-record-layouts -c a.cc", "flag -Xclang -fdump-record-layouts"),
+            ("clang++ -Xclang -mllvm -Xclang -x=1 -Xclang -y -c a.cc", "flag -Xclang -y"),
             ("clang++ --config=x.cfg -c a.cc", "flag --config"),
             ("clang++ -working-directory=x -c a.cc", "flag -working-directory"),
             ("clang++ -gen-reproducer=always -c a.cc", "flag -gen-reproducer"),

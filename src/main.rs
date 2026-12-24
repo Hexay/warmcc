@@ -153,7 +153,7 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
     let misnamed = warm_names.is_some_and(|warm| !warm.is_subset(&names));
     // The preamble is at fault, not the code, so it would fail again on every edit.
     if status.success()
-        && (why == WARM_FAILED || misnamed)
+        && (why == WARM_FAILED || why == warm::SECOND_NAME || misnamed)
         && let Some(dir) = entry.and_then(|e| e.dir)
     {
         cache.refuse(&job.key, &dir);

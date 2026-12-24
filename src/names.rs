@@ -1,8 +1,11 @@
 //! Symbol names that a precompiled header can change.
 //!
+//! Clang works some names out from what it has read so far, and a precompiled header is not read in order.
+//!
 //! A template's name can contain an expression as somebody wrote it: `is<T>` or `detail::is<T>`. If headers write the
-//! same one both ways, clang uses whichever it met first, and a precompiled header is not read in order. Another file
-//! may then ask the linker for the other name. A normal compile shows the right ones, so those are remembered.
+//! same one both ways, clang uses whichever it met first. The name of a lambda in an inline function may or may not get
+//! that function's ABI tag, as in `split[abi:cxx11]`. Another file may then ask the linker for the other name. A normal
+//! compile shows the right ones, so those are remembered.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -28,17 +31,28 @@ fn hashed(name: &[u8]) -> u64 {
 fn at_risk(object: &[u8]) -> impl Iterator<Item = &[u8]> {
     let in_name = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$');
     let runs = object.split(move |b| !in_name(b));
-    runs.filter_map(|run| Some(&run[run.windows(2).position(|w| w == b"_Z")?..])).filter(|n| has_written_scope(n))
+    runs.filter_map(|run| Some(&run[run.windows(2).position(|w| w == b"_Z")?..])).filter(|n| depends_on_order(n))
 }
 
-/// `sr` starts a name that is qualified by something that depends on a template parameter.
-fn has_written_scope(name: &[u8]) -> bool {
-    name.windows(3).any(|w| w.starts_with(b"sr") && (w[2].is_ascii_digit() || w[2].is_ascii_uppercase()))
+/// True for a written scope (`sr`), a lambda that other files can see (`EUl`), and anything else declared inside a
+/// function (`Z` after another capital) if there is an ABI tag (`B` and a length). A tag alone is common and harmless.
+fn depends_on_order(name: &[u8]) -> bool {
+    let has = |test: fn(&[u8]) -> bool| name.windows(3).any(test);
+    let scope = |w: &[u8]| w.starts_with(b"sr") && (w[2].is_ascii_digit() || w[2].is_ascii_uppercase());
+    let tag = |w: &[u8]| w[0] == b'B' && w[1].is_ascii_digit();
+    let local = |w: &[u8]| w[0].is_ascii_uppercase() && w[1] == b'Z';
+    has(scope) || has(|w| w == b"EUl") || (has(tag) && has(local))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_lambdas_and_tags() {
+        let object = b"_ZZ4mainENK3$_0clEv\0_ZNK1AIZ5splitvEUlT_E_E3getEv\0_ZNK1AIZ5splitB5cxx11vEUlvE_E\0_Z1fB3tagv\0_ZZ1fB3tagvE1x\0";
+        assert_eq!(at_risk(object).count(), 3);
+    }
 
     #[test]
     fn finds_names_with_a_written_scope() {

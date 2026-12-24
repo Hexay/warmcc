@@ -1,5 +1,6 @@
 //! Make-style dependency files, and the file stamps that decide whether a cached preamble is still valid.
 
+use crate::paths::stored_name;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -81,6 +82,20 @@ pub fn rewrite(depfile: &Path, pch_root: &Path, source: &Path, headers: &[String
         }
     }
     fs::write(depfile, layout(target, &all, phony.then_some(main_input)))
+}
+
+/// True if clang opened one of the `headers`, given by path and stamp, by a path that is not among theirs.
+pub fn reopens_by_another_name<'a>(
+    depfile: &Path,
+    headers: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+) -> Option<bool> {
+    let here = working_directories();
+    let names = |path: &str| here.iter().map(|d| stored_name(&d.join(path))).collect::<Vec<_>>();
+    let (paths, stamps): (Vec<_>, HashSet<_>) = headers.unzip();
+    let known: HashSet<_> = paths.into_iter().flat_map(names).collect();
+    let listed = read(depfile)?;
+    let mut others = listed.iter().filter(|p| !names(p).iter().any(|n| known.contains(n)));
+    Some(others.any(|p| stamp(Path::new(p)).is_some_and(|s| stamps.contains(&Some(s.as_str())))))
 }
 
 /// As the shell sees it, which is what clang uses, and with symlinks resolved.

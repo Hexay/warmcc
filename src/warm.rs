@@ -1,7 +1,7 @@
 //! Choosing, building and using the precompiled preamble of one source file.
 
 use crate::args::Compile;
-use crate::cache::{Cache, Entry};
+use crate::cache::{Cache, Entry, Kind};
 use crate::paths::Paths;
 use crate::{deps, messages, names};
 use std::ffi::OsString;
@@ -37,6 +37,9 @@ const KEYED_ENV: &[&str] = &[
     "GCC_EXEC_PREFIX",
     "SOURCE_DATE_EPOCH",
 ];
+
+/// Why a warm compile was thrown away: clang then forgets the include guard, and the first name.
+pub const SECOND_NAME: &str = "reaches a header by a second name";
 
 /// Why a warm compile was thrown away although it worked; see `names`.
 pub const NEW_NAMES: &str = "new template names";
@@ -167,12 +170,23 @@ impl Job {
         if coloured {
             c.arg("-fcolor-diagnostics");
         }
+        let own_deps = dir.join(format!("{}.d", std::process::id()));
+        if self.compile.depfile.is_none() {
+            c.args(["-Xclang", "-dependency-file", "-Xclang"]).arg(&own_deps).args(["-Xclang", "-MT", "-Xclang", "x"]);
+        }
         let out = c.args(&self.compile.without_forced).output().map_err(|_| "compiler did not start")?;
         if deps::stamp(&self.compile.source) != self.source_stamp {
             return Err("source changed while compiling");
         }
         if !out.status.success() {
             return Err(crate::WARM_FAILED);
+        }
+        let headers = entry.headers.iter().filter(|h| h.kind != Kind::Unlisted);
+        let headers = headers.map(|h| (h.path.as_str(), h.stamp.as_deref()));
+        let reopened = deps::reopens_by_another_name(self.compile.depfile.as_ref().unwrap_or(&own_deps), headers);
+        let _ = fs::remove_file(own_deps);
+        if reopened.ok_or("dependency file not understood")? {
+            return Err(SECOND_NAME);
         }
         let names = names::in_object(&self.compile.object).ok_or("no object file")?;
         if !cache.knows_names(&self.file_key, &names) {

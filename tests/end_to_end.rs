@@ -140,7 +140,11 @@ fn common_build_system_flags_stay_warm() {
         p.write("a.o.modmap", "");
         p.write("config.h", "#define CONFIGURED 1\n#include <string>\n");
         p.warm_up();
+        // `to_string` may hold a lambda, whose name must first be seen in a normal compile.
         p.body("std::string g() { return std::to_string(f()); }");
+        p.warmcc();
+        p.assert_same_object();
+        p.body("std::string g() { return std::to_string(f() + 1); }");
         assert_eq!(p.warmcc().0, "warm", "{name}");
         p.assert_same_object();
     }

@@ -80,7 +80,7 @@ fn marked_name(line: &str) -> Option<String> {
 }
 
 /// Without `.` parts, as clang does it: `..` stays. `Path::components` drops them everywhere but at the start.
-fn stored_name(absolute: &Path) -> String {
+pub fn stored_name(absolute: &Path) -> String {
     absolute.components().collect::<PathBuf>().to_string_lossy().into_owned()
 }
 
