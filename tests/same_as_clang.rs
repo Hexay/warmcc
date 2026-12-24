@@ -144,8 +144,8 @@ fn a_dependency_list_sent_to_a_pipe_does_not_hang() {
 }
 
 #[test]
-fn errors_from_macros_deprecated_by_system_headers_are_kept() {
-    let mut p = Project::new("system-marks", &["-Werror", "-isystem", "sys"], "");
+fn macros_deprecated_by_system_headers_still_warn() {
+    let mut p = Project::new("system-marks", &["-isystem", "sys"], "");
     p.write("sys/s.h", "#define OLD 1\n#pragma clang deprecated(OLD)\n");
     p.includes = "#include <s.h>";
     p.warm_up_expecting("refused at #include <s.h>");
@@ -169,12 +169,15 @@ fn a_new_file_that_changes_what_a_header_finds_is_noticed() {
     for (name, header, new_file, text) in [
         ("has-include", asks, "sub dir/opt.h", ""),
         ("beside-header", includes, "lib/v.h", new_v),
+        ("beside-comment", "#pragma once\n#include /* why */ \"v.h\"\n", "lib/v.h", new_v),
+        ("dotted-path", "#include <v.h>\n", "first/v.h", new_v),
         ("new-directory", "#include <v.h>\n", "later/v.h", new_v),
     ] {
-        let mut p = Project::new(name, &["-Ilater", "-Ilib", "-Iinc"], "");
+        let mut p = Project::new(name, &["-Ilater", "-I./first", "-I./lib", "-I./inc"], "");
         p.includes = "#include <x.h>";
         p.write("lib/x.h", header);
         p.write("inc/v.h", v);
+        p.write("first/other.h", "");
         p.warm_up();
         p.assert_warm_and_same("int g() { return v(); }");
         p.write(new_file, text);

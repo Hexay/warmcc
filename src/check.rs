@@ -1,7 +1,8 @@
 //! Precompiling a preamble and proving that using it changes nothing. See docs/design.md.
 
-use crate::cache::{Entry, Header, Kind};
+use crate::cache::{ANY, Entry, Header, Kind};
 use crate::preamble::BYTE_ORDER_MARK;
+use crate::text::normalised;
 use crate::warm::{Job, find_compiler, instantiates_early, warm_flags};
 use crate::{args, deps, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
@@ -20,10 +21,6 @@ fn contains(text: &[u8], needle: &str) -> bool {
 
 fn if_ok(out: Output) -> Option<Output> {
     out.status.success().then_some(out)
-}
-
-fn readable(text: &[u8]) -> String {
-    pragmas::normalised(&String::from_utf8_lossy(text))
 }
 
 /// As C++ and as YAML.
@@ -75,11 +72,11 @@ impl Job {
             headers.push(Header { kind: if user.contains(&path) { Kind::User } else { Kind::System }, path, stamp });
         }
         let search = search::Search::ask(self.clang(), self.source_dir())?;
-        let mut consulted = search::Consulted::default();
-        consulted.scan(&readable(preamble), self.source_dir(), &search.directories);
+        let mut texts = vec![(self.source_dir().to_owned(), normalised(preamble))];
         for path in headers.iter().map(|h| Path::new(&h.path)) {
-            consulted.scan(&readable(&fs::read(path)?), path.parent().unwrap_or(Path::new("")), &search.directories);
+            texts.push((path.parent().unwrap_or(Path::new("")).to_owned(), normalised(&fs::read(path)?)));
         }
+        let mut consulted = search::Consulted::new(&texts, &search.directories);
         consulted.absent.extend(search::shadows(headers.iter().map(|h| h.path.as_str()), &search.directories));
         consulted.absent.extend(search.missing);
         headers.extend(consulted.absent.into_iter().map(|path| Header { path, stamp: None, kind: Kind::Unlisted }));
@@ -89,7 +86,10 @@ impl Job {
         let beside = find_compiler(&self.compile.compiler).and_then(|c| Some(c.parent()?.to_str()?.to_owned()));
         let configured = search.config_files.iter().any(|f| !args::is_plain_config(Path::new(f)));
         let usable = usable && !configured;
-        for path in search.config_files.into_iter().chain(beside).chain(consulted.present) {
+        let present = consulted.present.into_iter();
+        headers.extend(present.map(|path| Header { path, stamp: Some(ANY.into()), kind: Kind::Unlisted }));
+        let gcc = search::gcc_versions(&search.directories);
+        for path in search.config_files.into_iter().chain(beside).chain(gcc) {
             let stamp = deps::stamp(Path::new(&path));
             headers.push(Header { path, stamp, kind: Kind::Unlisted });
         }
@@ -126,7 +126,9 @@ impl Job {
         }
         let out = Command::new(&command[0]).args(&command[1..]).arg(name).stdin(Stdio::null()).output()?;
         fs::write(dir.join("warnings"), &out.stderr)?;
-        Ok(out.status.success())
+        // A byte order mark would move the columns that these warnings name.
+        let moved = self.source.starts_with(BYTE_ORDER_MARK) && !out.stderr.is_empty();
+        Ok(out.status.success() && !moved)
     }
 
     /// The text after preprocessing, with a mark wherever the date or time is used. Leaves every header in `p.d`.
@@ -158,12 +160,10 @@ impl Job {
 
     /// Looks for the macro pragmas that neither preprocessed text nor a PCH shows.
     fn macros_are_kept(&self, dir: &Path, preamble: &[u8], headers: &[String]) -> io::Result<bool> {
-        let user: HashSet<_> = deps::read(&dir.join("user.d")).unwrap_or_default().into_iter().collect();
         let mut pushed = BTreeSet::new();
         for path in headers {
-            let text = readable(&fs::read(path)?);
-            let matters = user.contains(path) || self.compile.shared.iter().any(|f| f.starts_with("-Werror"));
-            if (matters && pragmas::marks_macros(&text)) || !pragmas::pushed_macros(&text, &mut pushed) {
+            let text = normalised(&fs::read(path)?);
+            if pragmas::marks_macros(&text) || !pragmas::pushed_macros(&text, &mut pushed) {
                 return Ok(false);
             }
         }

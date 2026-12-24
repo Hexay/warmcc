@@ -114,7 +114,8 @@ fn layout(target: &str, paths: &[String], phony_except: Option<usize>) -> String
 /// Identity of a file's contents, cheap enough to check for every header on every compile.
 pub fn stamp(path: &Path) -> Option<String> {
     let m = fs::metadata(path).ok()?;
-    Some(format!("{} {}.{:09} {}", m.size(), m.mtime(), m.mtime_nsec(), m.ino()))
+    let (written, changed) = ((m.mtime(), m.mtime_nsec()), (m.ctime(), m.ctime_nsec()));
+    Some(format!("{} {written:?} {changed:?} {}", m.size(), m.ino()))
 }
 
 #[cfg(test)]

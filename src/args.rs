@@ -34,7 +34,8 @@ const LATER_PREFIXES: &str = "-Wl, -Wa, -L -l";
 const KNOWN: &str = "-pthread -pedantic -pedantic-errors -ansi -w -pipe -nostdinc -nostdinc++ -nostdlibinc -pie -no-pie \
     -static -shared -rdynamic -Qunused-arguments";
 const KNOWN_PREFIXES: &str = "-D -U -I -F -isystem -iquote -idirafter -O -W -g -f -m -std= -stdlib= --std= --target= \
-    --sysroot= --gcc-toolchain= --gcc-install-dir= -resource-dir=";
+    --sysroot= --gcc-toolchain= --gcc-install-dir= --gcc-triple= --rtlib= -rtlib= \
+    --unwindlib= -unwindlib= -resource-dir=";
 const REFUSED_PREFIXES: &str = "-Wp, -Wunused-macros -Weverything -Wmax-tokens -Winclude-next-absolute-path -fmodule \
     -fcxx-modules -fpch -fprebuilt-module -fprofile-arcs -ftest-coverage -fcoverage-mapping -fsyntax-only -fdebug-macro \
     -fcrash -ftime- -fsave- -foptimization-record -fstack-usage -fplugin -fpass-plugin -fproc-stat-report -fdump \
@@ -89,8 +90,7 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
             }
             _ if arg.starts_with("-o") => output = Some(PathBuf::from(&arg[2..])),
             _ if arg.starts_with(['-', '@']) && arg.len() > 1 => {
-                let known = one_of(KNOWN, arg) || starts(KNOWN_PREFIXES, arg);
-                if !known || starts(REFUSED_PREFIXES, arg) {
+                if !is_known(arg) {
                     refused = refused.or(Some(format!("flag {}", arg.split(['=', '/']).next().unwrap_or(arg))));
                 }
                 out.shared.push(arg.to_owned());
@@ -120,11 +120,16 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
     Ok(out)
 }
 
+fn is_known(flag: &str) -> bool {
+    (one_of(KNOWN, flag) || starts(KNOWN_PREFIXES, flag)) && !starts(REFUSED_PREFIXES, flag)
+}
+
 /// True if a compiler configuration file holds only flags that are safe on the command line too.
 pub fn is_plain_config(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else { return false };
     let mut words = text.lines().filter(|l| !l.trim_start().starts_with('#')).flat_map(str::split_whitespace);
-    words.all(|w| !w.starts_with('@') && !w.contains(".cfg") && !starts(REFUSED_PREFIXES, w))
+    let safe_flag = |w| is_known(w) || one_of(TAKES_VALUE, w) || starts(LATER_PREFIXES, w);
+    !text.contains(['"', '\'', '\\', '@']) && words.all(|w| w != "-Xclang" && (!w.starts_with('-') || safe_flag(w)))
 }
 
 fn one_of(list: &str, arg: &str) -> bool {

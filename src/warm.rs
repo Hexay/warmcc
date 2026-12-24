@@ -24,9 +24,18 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 5;
+const FORMAT: u32 = 6;
 
-const KEYED_ENV: &[&str] = &["CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "SDKROOT", "SOURCE_DATE_EPOCH"];
+const KEYED_ENV: &[&str] = &[
+    "CPATH",
+    "CPLUS_INCLUDE_PATH",
+    "C_INCLUDE_PATH",
+    "SDKROOT",
+    "CLANG_NO_DEFAULT_CONFIG",
+    "COMPILER_PATH",
+    "GCC_EXEC_PREFIX",
+    "SOURCE_DATE_EPOCH",
+];
 
 /// Opt-in: faster, but Clang then emits templates in another order, so objects are no longer byte-identical.
 pub fn instantiates_early() -> bool {
@@ -63,8 +72,10 @@ impl Job {
         if !compile.forced_includes.iter().all(|f| Path::new(f).is_file()) {
             return Err("-include header not in the build directory".into());
         }
-        if compile.source.as_os_str().as_encoded_bytes().contains(&b';') {
-            return Err("semicolon in the source path".into());
+        // Clang gives these a meaning of its own, or spells them another way in messages.
+        let path = compile.source.to_string_lossy();
+        if [";", "??", "/./"].iter().any(|odd| path.contains(odd)) {
+            return Err("unusual source path".into());
         }
         let cuts = crate::preamble::scan(&source);
         let full_len = *cuts.last().ok_or("no usable preamble")?;

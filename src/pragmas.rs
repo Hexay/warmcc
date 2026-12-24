@@ -54,14 +54,8 @@ pub fn unsafe_one(preprocessed: &str) -> Option<String> {
     open.into_iter().find(|(_, depth)| *depth != 0).map(|(stack, _)| format!("{stack} left open"))
 }
 
-/// A header's text with continued lines joined and every run of blanks made one space.
-pub fn normalised(header: &str) -> String {
-    let joined = header.replace("\\\r\n", "").replace("\\\n", "");
-    joined.split([' ', '\t']).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
-}
-
 /// Collects the names a header passes to `push_macro`, which preprocessed text does not show. False if one cannot be
-/// read, as when a macro makes it. Takes `normalised` text.
+/// read, as when a macro makes it. Takes `text::normalised` text.
 pub fn pushed_macros(header: &str, names: &mut BTreeSet<String>) -> bool {
     header.split("push_macro").skip(1).all(|rest| {
         let rest = rest.trim_start_matches([' ', '(']);
@@ -73,7 +67,7 @@ pub fn pushed_macros(header: &str, names: &mut BTreeSet<String>) -> bool {
 }
 
 /// True if a header marks macros in a way that later uses are warned about, which a precompiled header forgets.
-/// Takes `normalised` text.
+/// Takes `text::normalised` text.
 pub fn marks_macros(header: &str) -> bool {
     let marks = |rest: &str| ["deprecated", "final", "restrict_expansion"].iter().any(|m| rest.starts_with(m));
     header.contains("pragma") && header.split("clang ").skip(1).any(marks)
@@ -82,6 +76,7 @@ pub fn marks_macros(header: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::normalised;
 
     #[test]
     fn accepts_balanced_scopes_only() {
@@ -109,14 +104,14 @@ mod tests {
     #[test]
     fn finds_macro_pragmas_in_header_text() {
         let mut names = BTreeSet::new();
-        let text = normalised("#pragma push_\\\nmacro (\t\"A\")\n_Pragma(\"push_macro(\\\"B\\\")\")\n");
+        let text = normalised(b"#pragma push_\\\nmacro (\t\"A\")\n_Pragma(\"push_macro(\\\"B\\\")\")\n");
         assert!(pushed_macros(&text, &mut names));
         for unreadable in ["push_macro /* x */ (\"X\")", "DO(push_macro(#n))", "push_macro(\"\u{e9}\")"] {
             assert!(!pushed_macros(unreadable, &mut BTreeSet::new()), "{unreadable}");
         }
         assert_eq!(names.into_iter().collect::<Vec<_>>(), ["A", "B"]);
         assert!(
-            marks_macros(&normalised("#pragma clang \\\n\tfinal(X)\n"))
+            marks_macros(&normalised(b"#pragma clang \\\n\tfinal(X)\n"))
                 && !marks_macros("#pragma clang diagnostic push\n")
         );
     }

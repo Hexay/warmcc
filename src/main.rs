@@ -9,6 +9,7 @@ mod messages;
 mod pragmas;
 mod preamble;
 mod search;
+mod text;
 mod warm;
 
 use args::Compile;

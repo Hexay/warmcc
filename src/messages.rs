@@ -4,13 +4,14 @@ use std::io::IsTerminal;
 
 /// Whether to colour messages, for compiler flags that may say so themselves.
 pub fn coloured(flags: &[String]) -> bool {
+    let terminal = std::io::stderr().is_terminal() && std::env::var_os("TERM").is_some_and(|t| t != "dumb");
     let asked = flags.iter().rev().find_map(|f| match f.as_str() {
+        "-fdiagnostics-color=auto" => Some(terminal),
         "-fcolor-diagnostics" | "-fdiagnostics-color" | "-fdiagnostics-color=always" => Some(true),
         "-fno-color-diagnostics" | "-fno-diagnostics-color" | "-fdiagnostics-color=never" => Some(false),
         _ => None,
     });
-    let terminal = || std::io::stderr().is_terminal() && std::env::var_os("TERM").is_some_and(|t| t != "dumb");
-    asked.unwrap_or_else(terminal)
+    asked.unwrap_or(terminal)
 }
 
 /// `saved` is always coloured.
@@ -29,7 +30,11 @@ pub fn join(saved: &[u8], fresh: &[u8], coloured: bool) -> Vec<u8> {
 /// Separates clang's closing "2 warnings generated."
 fn split_count(text: &[u8]) -> (&[u8], u32) {
     let body = text.strip_suffix(b"\n").unwrap_or(text);
-    let start = body.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let mut start = body.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    // Clang resets the colour first.
+    while body[start..].starts_with(b"\x1b[") {
+        start += body[start..].iter().position(|b| *b == b'm').map_or(body.len() - start, |i| i + 1);
+    }
     let count = std::str::from_utf8(&body[start..]).ok().and_then(|line| {
         let number = line.strip_suffix(" warnings generated.").or(line.strip_suffix(" warning generated."))?;
         number.parse().ok()
@@ -59,6 +64,8 @@ mod tests {
         assert_eq!(join(saved, b"", false), b"h.h:1: warning: x\n1 warning generated.\n");
         assert_eq!(join(saved, b"y\n2 warnings generated.\n", false), b"h.h:1: warning: x\ny\n3 warnings generated.\n");
         assert_eq!(join(saved, b"", true), saved);
+        let twice = join(b"a\n\x1b[0m1 warning generated.\n", b"b\n\x1b[0m1 warning generated.\n", true);
+        assert_eq!(twice, b"a\n\x1b[0mb\n\x1b[0m2 warnings generated.\n");
         assert_eq!(join(b"", b"note\n", false), b"note\n");
     }
 

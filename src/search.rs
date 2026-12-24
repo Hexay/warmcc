@@ -1,5 +1,7 @@
 //! Where a new file would change which header an `#include` finds.
 
+use crate::deps;
+use crate::text::without_comments;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -44,13 +46,25 @@ pub fn shadows<'a>(headers: impl Iterator<Item = &'a str>, directories: &[PathBu
     let mut out = BTreeSet::new();
     for header in headers.map(Path::new) {
         for (i, dir) in directories.iter().enumerate() {
-            let Ok(name) = header.strip_prefix(dir) else { continue };
+            // Clang lists `./inc/x.h` as `inc/x.h`.
+            let Ok(name) = plain(header).strip_prefix(plain(dir)) else { continue };
             for earlier in &directories[..i] {
                 out.extend(missing_part(&earlier.join(name)));
             }
         }
     }
     out
+}
+
+fn plain(path: &Path) -> &Path {
+    if path == Path::new(".") { Path::new("") } else { deps::name_of(path).map_or(path, Path::new) }
+}
+
+/// The directory of a GCC installation's versions, if one is in use. Clang picks the newest, so a new one matters.
+pub fn gcc_versions(directories: &[PathBuf]) -> Option<String> {
+    let used = directories.iter().filter_map(|d| d.to_str()).find(|d| d.contains("/lib/gcc/"))?;
+    let (before, after) = used.split_once("/lib/gcc/")?;
+    Some(format!("{before}/lib/gcc/{}", after.split('/').next()?))
 }
 
 /// The outermost part of a path that does not exist.
@@ -68,17 +82,28 @@ pub struct Consulted {
 }
 
 impl Consulted {
-    /// Takes `pragmas::normalised` text and the directory of the file it came from.
-    pub fn scan(&mut self, text: &str, beside: &Path, directories: &[PathBuf]) {
+    /// Takes `text::normalised` headers, each with the directory it lies in.
+    pub fn new(headers: &[(PathBuf, String)], directories: &[PathBuf]) -> Self {
+        // Once with comments, in case they were misread, and once without, for names that follow one.
+        let texts: Vec<_> = headers.iter().flat_map(|(d, t)| [(d, t.clone()), (d, without_comments(t))]).collect();
+        let mut asking: BTreeSet<_> = ["__has_include", "__has_include_next", "__has_embed"].map(str::to_owned).into();
+        asking.extend(texts.iter().flat_map(|(_, text)| text.lines().filter_map(macro_that_asks)));
+        let mut out = Self::default();
+        for (beside, text) in &texts {
+            out.scan(text, beside, directories, &asking);
+        }
+        out
+    }
+
+    fn scan(&mut self, text: &str, beside: &Path, directories: &[PathBuf], asking: &BTreeSet<String>) {
         // Clang looks beside the including file first, and only then along the search path.
-        for rest in text.split("include").skip(1) {
+        for rest in ["include", "import"].iter().flat_map(|word| text.split(word).skip(1)) {
             if let Some((name, true)) = header_name(rest.strip_prefix("_next").unwrap_or(rest).trim_start()) {
                 self.absent.extend(missing_part(&beside.join(name)));
             }
         }
-        for rest in text.split("__has_include").skip(1) {
-            let rest = rest.strip_prefix("_next").unwrap_or(rest).trim_start_matches([' ', '(']);
-            let Some((name, quoted)) = header_name(rest) else { continue };
+        for rest in asking.iter().flat_map(|word| text.split(word.as_str()).skip(1)) {
+            let Some((name, quoted)) = header_name(rest.trim_start_matches([' ', '('])) else { continue };
             for dir in quoted.then_some(beside).into_iter().chain(directories.iter().map(PathBuf::as_path)) {
                 let path = dir.join(name);
                 match missing_part(&path) {
@@ -88,6 +113,13 @@ impl Consulted {
             }
         }
     }
+}
+
+/// The macro that a line defines in terms of `__has_include`.
+fn macro_that_asks(line: &str) -> Option<String> {
+    let rest = line.trim_start().strip_prefix('#')?.trim_start().strip_prefix("define ")?;
+    let len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+    (len > 0 && rest[len..].contains("__has_")).then(|| rest[..len].to_owned())
 }
 
 /// The name in `"name"` or `<name>`, and whether it was quoted.
@@ -102,11 +134,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finds_names_however_they_are_written() {
+        for text in [
+            "#include /* why */ \"no/a.h\"",
+            "#import \"no/a.h\"",
+            "#if __has_include(/* c */ <no/a.h>)",
+            "#if __has_include /**/ (\"no/a.h\")",
+            "#if __has_embed(\"no/a.h\")",
+            "#define HAS(x) __has_include(x)\n#if HAS(\"no/a.h\")",
+        ] {
+            let found = Consulted::new(&[("src".into(), text.to_owned())], &["src".into()]);
+            assert!(found.absent.contains("src/no"), "{text}");
+        }
+    }
+
+    #[test]
+    fn sees_through_the_ways_to_write_a_directory() {
+        let dirs = ["./gone", "./src", "."].map(PathBuf::from);
+        assert!(shadows(["src/main.rs"].into_iter(), &dirs).contains("./gone"));
+        assert!(shadows(["Cargo.toml"].into_iter(), &dirs).contains("./src/Cargo.toml"));
+    }
+
+    #[test]
+    fn finds_the_gcc_versions() {
+        let dirs = ["/usr/bin/../lib/gcc/x86_64-linux-gnu/15/../../../../include/c++/15".into()];
+        assert_eq!(gcc_versions(&dirs).unwrap(), "/usr/bin/../lib/gcc/x86_64-linux-gnu");
+    }
+
+    #[test]
     fn finds_files_that_directives_ask_about() {
-        let mut found = Consulted::default();
         let text =
             "#include \"no.h\"\n#include <angled.h>\n#if __has_include(<Cargo.toml>) || __has_include (\"x/y.h\")\n";
-        found.scan(text, Path::new("src"), &[PathBuf::from("."), PathBuf::from("gone")]);
+        let headers = [("src".into(), text.to_owned())];
+        let found = Consulted::new(&headers, &[PathBuf::from("."), PathBuf::from("gone")]);
         assert_eq!(found.absent.into_iter().collect::<Vec<_>>(), ["./x", "gone", "src/no.h", "src/x"]);
         assert_eq!(found.present.into_iter().collect::<Vec<_>>(), ["./Cargo.toml"]);
     }

@@ -29,6 +29,9 @@ pub struct Entry {
     pub headers: Vec<Header>,
 }
 
+/// Stands in for the stamp of a file that must exist but may change.
+pub const ANY: &str = "any";
+
 /// A file the preamble depends on. `stamp` is `None` for one that must stay absent.
 pub struct Header {
     pub path: String,
@@ -48,7 +51,10 @@ const KINDS: [(Kind, &str); 3] = [(Kind::User, "user"), (Kind::System, "system")
 
 impl Entry {
     pub fn is_fresh(&self) -> bool {
-        self.headers.iter().all(|h| deps::stamp(Path::new(&h.path)) == h.stamp)
+        self.headers.iter().all(|h| {
+            let now = deps::stamp(Path::new(&h.path));
+            if h.stamp.as_deref() == Some(ANY) { now.is_some() } else { now == h.stamp }
+        })
     }
 
     pub fn header_paths(&self, with_system: bool) -> Vec<String> {
