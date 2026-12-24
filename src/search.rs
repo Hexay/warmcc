@@ -60,8 +60,11 @@ fn plain(path: &Path) -> &Path {
     if path == Path::new(".") { Path::new("") } else { deps::name_of(path).map_or(path, Path::new) }
 }
 
-/// The outermost part of a path that does not exist.
+/// The outermost part of a path that does not exist, or all of it if a folder has the name, which clang skips.
 fn missing_part(path: &Path) -> Option<String> {
+    if path.is_dir() {
+        return path.to_str().map(str::to_owned);
+    }
     let missing = path.ancestors().take_while(|p| !p.as_os_str().is_empty() && !p.exists()).last();
     missing.and_then(Path::to_str).map(str::to_owned)
 }

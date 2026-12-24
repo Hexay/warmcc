@@ -1,6 +1,6 @@
 //! Precompiling a preamble and proving that using it changes nothing. See docs/design.md.
 
-use crate::cache::{ANY, Entry, Header, Kind};
+use crate::cache::{ANY, Entry, FOLDER, Header, Kind};
 use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::normalised;
@@ -59,7 +59,10 @@ impl Job {
         let mut consulted = search::Consulted::new(&texts, &search.directories);
         consulted.absent.extend(search::shadows(headers.iter().map(|h| h.path.as_str()), &search.directories));
         consulted.absent.extend(search.missing);
-        headers.extend(consulted.absent.into_iter().map(|path| Header { path, stamp: None, kind: Kind::Unlisted }));
+        headers.extend(consulted.absent.into_iter().map(|path| {
+            let stamp = Path::new(&path).is_dir().then(|| FOLDER.to_owned());
+            Header { path, stamp, kind: Kind::Unlisted }
+        }));
         let included: HashSet<_> = headers.iter().map(|h| h.path.clone()).collect();
         consulted.present.retain(|p| !included.contains(p));
         // A new or changed configuration file shows in the plan.

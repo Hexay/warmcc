@@ -221,3 +221,17 @@ fn flags_hidden_in_a_compiled_wrapper_are_noticed() {
     clang(&["-DV=2", "-c", "sub dir/a.cc", "-o", "p.o"]);
     assert!(p.read("w.o") == p.read("p.o"));
 }
+
+#[test]
+fn a_folder_replaced_by_a_header_is_noticed() {
+    let mut p = Project::new("folder", &["-Ifirst", "-Isecond"], "");
+    p.includes = "#include <x.h>";
+    p.write("second/x.h", "inline int x() { return 2; }\n");
+    p.write("first/x.h/other", "");
+    p.warm_up();
+    p.assert_warm_and_same("int g() { return x(); }");
+    std::fs::remove_dir_all(p.dir.join("first/x.h")).unwrap();
+    p.write("first/x.h", "inline int x() { return 1; }\n");
+    assert_eq!(p.warmcc().1, "cold, warming");
+    p.assert_same_object();
+}
