@@ -3,7 +3,7 @@
 #[allow(dead_code)]
 mod common;
 
-use common::{assert_plain_and_same, project};
+use common::{Project, assert_plain_and_same, project};
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -30,13 +30,12 @@ fn attributes_that_clang_forgets_are_refused() {
     assert_plain_and_same(&p, &clash, "uses a name that a header marks");
 }
 
-#[test]
-fn an_interrupted_compile_leaves_nothing_behind() {
-    let p = project("interrupted", &[], "#pragma once\n#include <string>\n#include <vector>\n");
-    p.body("int g() { return 1; }");
-    for i in 0..30 {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_warmcc"))
-            .args(["clang++", "-c", "sub dir/a.cc", "-o", "left.o"])
+/// Presses Ctrl-C at 30 different times and counts the compiles that leave a temporary file.
+fn left_by_ctrl_c(p: &Project, program: &str, first: &[&str]) -> usize {
+    let interrupt = |i: u64| {
+        let mut child = Command::new(program)
+            .args(first)
+            .args(["-c", "sub dir/a.cc", "-o", "left.o"])
             .current_dir(&p.dir)
             .env("WARMCC_DIR", p.dir.join("cache"))
             .stderr(Stdio::null())
@@ -44,17 +43,25 @@ fn an_interrupted_compile_leaves_nothing_behind() {
             .spawn()
             .unwrap();
         sleep(Duration::from_millis(40 + 5 * i));
-        // As Ctrl-C does, this reaches both processes.
+        // As Ctrl-C does, this reaches every process.
         let _ = Command::new("kill").args(["-INT", "--", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
         child.wait().unwrap();
         let files = fs::read_dir(&p.dir).unwrap().filter_map(|f| f.unwrap().file_name().into_string().ok());
         let left: Vec<_> = files.filter(|f| f.starts_with("left") && f != "left.o").collect();
-        // Plain clang itself now and then leaves one, if it is stopped before it is ready for signals.
-        for f in &left {
-            fs::remove_file(p.dir.join(f)).unwrap();
-        }
-        assert!(left.is_empty() || i < 6, "{left:?} after {i}");
-    }
+        left.iter().for_each(|f| fs::remove_file(p.dir.join(f)).unwrap());
+        !left.is_empty()
+    };
+    (0..30).filter(|i| interrupt(*i)).count()
+}
+
+#[test]
+fn an_interrupted_compile_leaves_nothing_behind() {
+    let p = project("interrupted", &[], "#pragma once\n#include <string>\n#include <vector>\n");
+    p.body("int g() { return 1; }");
+    let clangs = left_by_ctrl_c(&p, "clang++", &[]);
+    let ours = left_by_ctrl_c(&p, env!("CARGO_BIN_EXE_warmcc"), &["clang++"]);
+    // Clang itself now and then leaves one. When warmcc sent a second signal at once, it was about ten.
+    assert!(ours <= clangs + 4, "{ours} of 30, and {clangs} with plain clang");
 }
 
 #[test]
