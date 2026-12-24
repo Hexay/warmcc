@@ -61,6 +61,8 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 - Compiler-made names of file-local lambdas can be numbered differently.
 - Clang can repeat an "In file included from" line that it would otherwise leave out, and notes can show
   a header's absolute path. Quoted source lines have fewer colours.
+- If a build rewrites a header every time, even one only named in `__has_include`, files that depend on it never stay
+  fast.
 - A new file that a header looks for under a name made by a macro, as in `__has_include(NAME)`, is not noticed.
 - A Clang configuration file is noticed when it changes or appears beside the compiler, but not when it first appears
   in a system or home directory. Compiler wrappers that are programs, not scripts, may hide flags in the same way.
