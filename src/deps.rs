@@ -78,7 +78,9 @@ pub fn rewrite(depfile: &Path, pch_root: &Path, source: &Path, headers: &[String
     let mut known: HashSet<_> = all.iter().map(|p| here[0].join(p)).collect();
     for path in words.into_iter().filter(|p| !ours(p)) {
         let relative = here.iter().find_map(|d| Path::new(&path).strip_prefix(d).ok()).unwrap_or(Path::new(&path));
-        if known.insert(here[0].join(relative)) {
+        // A precompiled header drops `.` parts, so this is a second name that the source itself led to.
+        let second_name = path.contains("/./") && !all.contains(&path);
+        if known.insert(here[0].join(relative)) || second_name {
             all.push(path);
         }
     }

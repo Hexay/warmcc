@@ -72,3 +72,15 @@ fn ordinary_uses_of_consteval_stay_warm() {
         ));
     }
 }
+
+#[test]
+fn a_second_name_with_a_dot_stays_in_the_dependency_file() {
+    let mut p = project("dotted", &["-Isub dir"], "#pragma once\n#include \"in/one.h\"\n");
+    p.write("sub dir/in/one.h", "#pragma once\ninline int one() { return 1; }\n");
+    p.write("sub dir/in/two.h", "#pragma once\n#include \"./one.h\"\ninline int two() { return one() + 1; }\n");
+    p.includes = "#include <h.h>";
+    p.warm_up();
+    for i in 1..3 {
+        p.assert_warm_and_same(&format!("int before;\n#include <in/two.h>\nint g() {{ return two() + {i}; }}"));
+    }
+}
