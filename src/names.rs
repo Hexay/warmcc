@@ -7,7 +7,6 @@
 //! that function's ABI tag, as in `split[abi:cxx11]`. Another file may then ask the linker for the other name. A normal
 //! compile shows the right ones, so those are remembered.
 
-use crate::immediate::Immediate;
 use crate::symbols;
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -17,16 +16,14 @@ use std::path::Path;
 pub type Names = BTreeSet<u64>;
 
 /// The names at risk in an object file, hashed. `None` if there is no such file. With them go the symbols it lacks: all
-/// of them, or for a warm compile those that are `expected` or may be immediate; see `emitted` and `immediate`.
-pub fn in_object(path: &Path, expected: Option<(&HashSet<Vec<u8>>, &Immediate)>) -> Option<Names> {
+/// of them, or for a warm compile the `expected` ones; see `emitted`.
+pub fn in_object(path: &Path, expected: Option<&HashSet<Vec<u8>>>) -> Option<Names> {
     // Reading a pipe would never end.
     fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
     let object = fs::read(path).ok()?;
     // In a format that is not understood, take every name in it for one that is missing.
     let lacks = symbols::undefined(&object).unwrap_or_else(|| object.split(|b| !in_name(b)).collect());
-    let lacks = lacks
-        .into_iter()
-        .filter(|s| expected.is_none_or(|(names, immediate)| names.contains(*s) || immediate.may_be(s)));
+    let lacks = lacks.into_iter().filter(|s| expected.is_none_or(|e| e.contains(*s)));
     Some(at_risk(&object).chain(lacks).map(hashed).collect())
 }
 

@@ -6,7 +6,7 @@ use crate::friends::{check_text, is_system};
 use crate::inputs::linked_directories;
 use crate::paths::Paths;
 use crate::text::{normalised, without_comments};
-use crate::{child, completes, deps, emitted, immediate, messages, names};
+use crate::{child, completes, deps, emitted, messages, names};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -28,7 +28,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 23;
+const FORMAT: u32 = 24;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -240,11 +240,8 @@ impl Job {
         if paths.mistake_any(&others) {
             return Err("a header name starts with another");
         }
-        let later_text = self.text_after(entry, &others);
-        let expected = emitted::expected(dir, &later_text).map_err(|_| "cache cleared")?;
-        let immediate = immediate::load(dir, &later_text).map_err(|_| "cache cleared")?;
-        let expected = expected.as_ref().filter(|_| !immediate.unnamed).map(|names| (names, &immediate));
-        let names = names::in_object(&self.compile.object, expected).ok_or("no object file")?;
+        let expected = emitted::expected(dir, &self.text_after(entry, &others)).map_err(|_| "cache cleared")?;
+        let names = names::in_object(&self.compile.object, expected.as_ref()).ok_or("no object file")?;
         let sanitized = self.compile.shared.iter().any(|f| f.starts_with("-fsanitize="));
         if sanitized && fs::read(&self.compile.object).is_ok_and(|object| paths.remain_in(&object)) {
             return Err("a sanitizer names a header differently");

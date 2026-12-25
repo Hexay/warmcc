@@ -7,7 +7,7 @@ use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::{is_word, normalised};
 use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{args, attributes, child, deps, emitted, fields, immediate, pragmas, search};
+use crate::{args, attributes, child, deps, emitted, fields, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -18,7 +18,7 @@ use std::time::SystemTime;
 
 const TIME_MARK: &str = "warmcc-build-time";
 
-fn contains(text: &[u8], needle: &str) -> bool {
+pub fn contains(text: &[u8], needle: &str) -> bool {
     text.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
@@ -56,6 +56,7 @@ impl Job {
             && self.names_can_be_kept(dir, &text)?
             && self.precompile(dir, preamble)?
             && self.behaves_the_same(dir, len)?
+            && self.consteval_is_kept(dir, preamble, &text)?
             && self.answers_are_kept(dir, len, &text)?
             && self.sections_are_kept(dir, &text)?
             && self.marks_are_kept(dir, preamble, &text, &paths)?
@@ -178,7 +179,6 @@ impl Job {
         pragmas::add_users(&texts, &mut marked);
         texts.push(args::defined_macros(&self.compile.shared));
         emitted::save_naming_macros(dir, &texts)?;
-        immediate::save(dir, preprocessed, &texts)?;
         let mut befriended = friends::befriended(preprocessed);
         pragmas::add_users(&texts, &mut befriended);
         fs::write(dir.join("friends"), befriended.into_iter().collect::<Vec<_>>().join("\n"))?;

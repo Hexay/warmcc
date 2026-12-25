@@ -62,8 +62,8 @@ that names the same one is compiled normally.
 that the headers may define, and a normal compile did not lack it, the result is discarded. With `-flto` this cannot be seen.
 
 **`consteval`.** A template or lambda that calls a `consteval` function with its own parameter becomes `consteval` too.
-Before version 24, Clang forgets that in a precompiled header and emits a call to a function that no object has. So a
-missing symbol that could be such a function, and that no normal compile lacked, means a normal compile.
+Before version 24, Clang forgets that in a precompiled header. Clang's dump of the headers marks such functions, so
+headers that contain one are not reused. The standard libraries contain none. See `src/immediate.rs`.
 
 **Concepts.** Clang remembers the first answer to a question such as "can a `Point` be printed?" for the rest of a file, but
 not in a precompiled header. So warmcc has Clang list the questions that the headers ask and their answers. It does so by

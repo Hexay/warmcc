@@ -14,6 +14,16 @@ inline constexpr auto twice = [](int v) { return 2 * percent(v); };
 inline Style full() { return width(100); }
 ";
 
+/// Before version 24 clang forgets such functions in a precompiled header, so these headers are refused.
+fn warm_up_or_refuse(p: &Project) {
+    for i in 0..2 {
+        p.body(&format!("int before{i};"));
+        p.warmcc();
+    }
+    let outcome = p.wait_for_builds(1);
+    assert!(matches!(outcome.as_str(), "done" | "refused at #include \"h.h\""), "{outcome}");
+}
+
 /// Newer clangs get these right from a precompiled header, so why it was compiled normally does not matter.
 fn assert_same(p: &Project, body: &str) {
     p.body(body);
@@ -27,7 +37,7 @@ fn assert_same(p: &Project, body: &str) {
 fn functions_that_became_consteval_are_not_called_at_run_time() {
     for (i, body) in ["Style half() { return width(50); }", "int half() { return twice(50); }"].iter().enumerate() {
         let p = project(&format!("consteval-{i}"), CPP20, CHECKED);
-        p.warm_up();
+        warm_up_or_refuse(&p);
         assert_same(&p, body);
     }
 }
@@ -37,7 +47,7 @@ fn a_run_time_value_for_a_consteval_function_is_still_an_error() {
     for (i, body) in ["Style any(int x) { return width(x); }", "int any(int x) { return twice(x); }"].iter().enumerate()
     {
         let p = project(&format!("consteval-error-{i}"), CPP20, CHECKED);
-        p.warm_up();
+        warm_up_or_refuse(&p);
         assert_same(&p, body);
         assert!(!p.warmcc().2.status.success(), "accepted: {body}");
     }
@@ -64,7 +74,12 @@ fn a_source_with_its_own_consteval_function_stays_correct() {
 
 #[test]
 fn ordinary_uses_of_consteval_stay_warm() {
-    let p = project("consteval-ordinary", CPP20, CHECKED);
+    let header = "#include <string_view>\nconsteval int percent(int v) { return v > 100 ? throw 1 : v; }
+struct Style { int width; };
+template <class T> constexpr Style width(T v) { return {percent(v)}; }
+inline Style full() { return {percent(100)}; }
+";
+    let p = project("consteval-ordinary", CPP20, header);
     p.warm_up();
     for i in 1..3 {
         p.assert_warm_and_same(&format!(
