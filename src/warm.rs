@@ -6,7 +6,6 @@ use crate::inputs::linked_directories;
 use crate::paths::Paths;
 use crate::text::{normalised, without_comments};
 use crate::{child, completes, deps, emitted, messages, names};
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -28,7 +27,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 13;
+const FORMAT: u32 = 14;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -187,7 +186,6 @@ impl Job {
         if !includes_more && unused(&[]) {
             return Err(UNUSED_FIELD);
         }
-        let inline = self.expected_symbols(entry, dir).map_err(|_| "cache cleared")?;
         let columns = messages::columns(&self.compile.shared);
         if columns.is_some_and(|c| messages::reach(&saved_warnings, c)) {
             return Err("header warnings need wrapping");
@@ -201,7 +199,7 @@ impl Job {
             c.arg("-fcolor-diagnostics");
         }
         c.args(columns.map(|c| format!("-fmessage-length={c}")));
-        let own_deps = dir.join(format!("{}.d", std::process::id()));
+        let own_deps = cache.temporary();
         if self.compile.depfile.is_none() {
             c.args(["-Xclang", "-dependency-file", "-Xclang"]).arg(&own_deps).args(["-Xclang", "-MT", "-Xclang", "x"]);
         }
@@ -230,7 +228,11 @@ impl Job {
         if unused(&others) {
             return Err(UNUSED_FIELD);
         }
-        let names = names::in_object(&self.compile.object, inline.as_ref()).ok_or("no object file")?;
+        if paths.mistake_any(&others) {
+            return Err("a header name starts with another");
+        }
+        let expected = emitted::expected(dir, &self.text_after(entry, &others)).map_err(|_| "cache cleared")?;
+        let names = names::in_object(&self.compile.object, expected.as_ref()).ok_or("no object file")?;
         let sanitized = self.compile.shared.iter().any(|f| f.starts_with("-fsanitize="));
         if sanitized && fs::read(&self.compile.object).is_ok_and(|object| paths.remain_in(&object)) {
             return Err("a sanitizer names a header differently");
@@ -256,11 +258,6 @@ impl Job {
             .and_then(|()| io::stdout().flush())
             .and_then(|()| io::stderr().write_all(&messages::join(&saved_warnings, &fresh, coloured)));
         shown.map_err(|_| "output closed")
-    }
-
-    /// See `emitted`.
-    pub fn expected_symbols(&self, entry: &Entry, dir: &Path) -> io::Result<Option<HashSet<Vec<u8>>>> {
-        emitted::expected(dir, &self.text_after(entry, &[]))
     }
 
     /// The rest of the source and the `others` that clang read for it, without comments.

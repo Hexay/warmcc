@@ -137,7 +137,14 @@ pub fn stamp(path: &Path) -> Option<String> {
 pub fn is_older(path: &Path, then: SystemTime) -> bool {
     let Ok(m) = fs::metadata(path) else { return false };
     let placed = u64::try_from(m.ctime()).map(|s| UNIX_EPOCH + Duration::new(s, m.ctime_nsec() as u32));
-    m.modified().is_ok_and(|t| t < then) && placed.is_ok_and(|t| t < then)
+    // A date in the future says nothing, and may come from an archive.
+    m.modified().is_ok_and(|t| t < then || t > SystemTime::now()) && placed.is_ok_and(|t| t < then)
+}
+
+/// Containers that share a cache can have processes with the same number.
+pub fn unique() -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    format!("{}-{:x}", std::process::id(), now.as_nanos())
 }
 
 #[cfg(test)]

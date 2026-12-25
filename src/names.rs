@@ -21,7 +21,9 @@ pub fn in_object(path: &Path, expected: Option<&HashSet<Vec<u8>>>) -> Option<Nam
     // Reading a pipe would never end.
     fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
     let object = fs::read(path).ok()?;
-    let lacks = symbols::undefined(&object).into_iter().filter(|s| expected.is_none_or(|e| e.contains(*s)));
+    // In a format that is not understood, take every name in it for one that is missing.
+    let lacks = symbols::undefined(&object).unwrap_or_else(|| object.split(|b| !in_name(b)).collect());
+    let lacks = lacks.into_iter().filter(|s| expected.is_none_or(|e| e.contains(*s)));
     Some(at_risk(&object).chain(lacks).map(hashed).collect())
 }
 
@@ -31,10 +33,13 @@ fn hashed(name: &[u8]) -> u64 {
     h.finish()
 }
 
+fn in_name(b: &u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$')
+}
+
 /// Reads any object format: a mangled name runs from `_Z` to the first byte that cannot be part of one.
 fn at_risk(object: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let in_name = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$');
-    let runs = object.split(move |b| !in_name(b));
+    let runs = object.split(|b| !in_name(b));
     runs.filter_map(|run| Some(&run[run.windows(2).position(|w| w == b"_Z")?..])).filter(|n| depends_on_order(n))
 }
 

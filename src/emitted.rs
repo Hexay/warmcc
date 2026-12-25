@@ -5,6 +5,7 @@
 //! linker takes another or none. So symbols that an object lacks are compared with those of a normal compile.
 
 use crate::check::if_ok;
+use crate::pragmas;
 use crate::text::{first_word, is_word};
 use crate::warm::Job;
 use std::collections::{BTreeSet, HashSet};
@@ -13,10 +14,16 @@ use std::{fs, io};
 
 const FILE: &str = "inline";
 
+/// With these a source can name a symbol itself.
+const NAMES_SYMBOLS: [&str; 6] = ["asm", "alias", "weakref", "ifunc", "weak", "redefine_extname"];
+const NAMING: &str = "naming";
+
 /// The symbols that should not be missing after a warm compile of `body`. `None` for any, if it can name symbols itself.
 pub fn expected(dir: &Path, body: &str) -> io::Result<Option<HashSet<Vec<u8>>>> {
-    const NAMES_SYMBOLS: [&str; 6] = ["asm", "alias", "weakref", "ifunc", "weak", "redefine_extname"];
-    if body.split(|c| !is_word(c)).any(|word| NAMES_SYMBOLS.contains(&word.trim_matches('_'))) {
+    let macros = fs::read_to_string(dir.join(NAMING))?;
+    let macros: HashSet<_> = macros.lines().collect();
+    let names_symbol = |word: &str| NAMES_SYMBOLS.contains(&word.trim_matches('_')) || macros.contains(word);
+    if body.split(|c| !is_word(c)).any(names_symbol) {
         return Ok(None);
     }
     Ok(Some(fs::read(dir.join(FILE))?.split(|b| *b == b'\n').map(<[u8]>::to_vec).collect()))
@@ -31,61 +38,78 @@ pub fn save(dir: &Path, preprocessed: &str) -> io::Result<()> {
     // Variables that clang uses by itself.
     names.extend(["__dso_handle", "__stack_chk_guard"].iter().filter(|v| preprocessed.contains(**v)));
     let prefix = if cfg!(target_os = "macos") { "_" } else { "" };
-    fs::write(dir.join(FILE), names.iter().map(|n| format!("{prefix}{n}\n")).collect::<String>())
+    fs::write(dir.join(FILE), names.iter().map(|n| format!("{prefix}{n}\n{n}\n")).collect::<String>())
 }
 
-/// Names followed by `( ... )` and a body, outside classes and functions. It may list too many, which costs one normal
-/// compile when such a symbol is first missing.
+/// Saves the macros in header texts with which a source can name a symbol.
+pub fn save_naming_macros(dir: &Path, headers: &[String]) -> io::Result<()> {
+    let spelled = |w: &&str| [(*w).to_owned(), format!("__{w}"), format!("__{w}__")];
+    let mut names: BTreeSet<String> = NAMES_SYMBOLS.iter().flat_map(spelled).collect();
+    pragmas::add_users(headers, &mut names);
+    fs::write(dir.join(NAMING), names.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
+/// Names followed by `( ... )` and a body, wherever that is, and their `asm` labels. It lists too many, such as `if` and
+/// the members of classes, which costs one normal compile when such a symbol is first missing.
 fn functions(text: &str) -> BTreeSet<&str> {
     let mut found = BTreeSet::new();
-    let (mut parentheses, mut hidden) = (0, 0);
-    let mut before_body: Vec<&str> = Vec::new();
-    // Whether what stands before the next `{` opens a namespace or `extern "C"`.
-    let (mut opens_scope, mut last) = (false, "");
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let word = first_word(rest);
+    // Where each open parenthesis is, and the names and labels since the last body or semicolon.
+    let (mut open, mut names, mut labels): (Vec<usize>, Vec<&str>, Vec<(&str, &str)>) = Default::default();
+    let mut last = "";
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        let word = if c.is_ascii_digit() { number(rest) } else { first_word(rest) };
         if !word.is_empty() {
-            rest = &rest[word.len()..];
-            opens_scope |= matches!(word, "namespace" | "extern");
             last = word;
+            at += word.len();
             continue;
         }
         let mut len = c.len_utf8();
+        let mut next = "";
         match c {
             '#' => len = rest.find('\n').unwrap_or(rest.len()),
             '"' if last.ends_with('R') => len = raw_string(rest),
-            '"' => len = quoted(rest, '"'),
-            // `1'000` has no character in it.
-            '\'' if !last.starts_with(|c: char| c.is_ascii_digit()) => len = quoted(rest, '\''),
+            '"' => {
+                len = quoted(rest, '"');
+                if open.len() == 1 && names.last().is_some_and(|n| n.trim_matches('_') == "asm") {
+                    labels.extend(names.first().map(|n| (*n, rest[1..len].trim_end_matches('"'))));
+                }
+            }
+            '\'' => len = quoted(rest, '\''),
             '(' => {
-                if parentheses == 0 && hidden == 0 && !last.is_empty() {
-                    before_body.push(last);
+                if open.is_empty() && !last.is_empty() {
+                    names.push(last);
                 }
-                parentheses += 1;
+                open.push(at + 1);
             }
-            ')' => parentheses -= 1,
-            '{' if parentheses == 0 => {
-                if hidden > 0 || !opens_scope || !before_body.is_empty() {
-                    hidden += 1;
+            // `(f)(int)` declares `f` too.
+            ')' => next = open.pop().map(|from| text[from..at].trim()).filter(|t| t.chars().all(is_word)).unwrap_or(""),
+            '{' | '}' | ';' => {
+                if c == '{' {
+                    found.extend(names.iter());
                 }
-                if hidden == 1 {
-                    found.extend(before_body.drain(..));
-                }
+                open.clear();
+                names.clear();
             }
-            '}' if parentheses == 0 && hidden > 0 => hidden -= 1,
             _ => {}
         }
-        if parentheses == 0 && matches!(c, '{' | '}' | ';') {
-            before_body.clear();
-            opens_scope = false;
-        }
         if !c.is_whitespace() {
-            last = "";
+            last = next;
         }
-        rest = &rest[len..];
+        at += len;
     }
+    let labels: Vec<_> = labels.into_iter().filter(|(name, _)| found.contains(name)).map(|(_, label)| label).collect();
+    found.extend(labels);
     found
+}
+
+/// `0xFF'FF` or `1.5e3f`.
+fn number(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let part = |i: usize| bytes.get(i).is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'));
+    let len = (0..bytes.len()).find(|&i| !part(i) && !(bytes[i] == b'\'' && part(i + 1))).unwrap_or(bytes.len());
+    &text[..len]
 }
 
 /// Length of a literal, with its quotes.
@@ -129,10 +153,11 @@ mod tests {
     #[test]
     fn finds_functions_with_a_body() {
         let text = "# 1 \"a(.h\" 1\nextern \"C\" {\ninline void a(int (*f)(int)) noexcept(true) { if (b()) { c(); } }\nvoid d(int);\n}\n\
-            namespace n { int e() { return '{'; } struct S { void m() { } S() : x(1) {} }; }\n\
-            const char* s = \"f() {\"; const char* r = R\"x(g() {)\" )x\"; int i = 1'000; int h(int j = 2) try { } catch (...) { }\n\
-            __attribute__((packed)) int k() __attribute__((cold)) { return 1; } extern \"C\" int l() { return 1; }\n";
+            namespace n __attribute__((x(\"y\"))) { int e() { return '{'; } struct S { friend int m() { } S() : x(1) {} }; }\n\
+            const char* s = \"f() {\"; const char* r = R\"x(g() {)\" )x\"; int i = 0xFF'FF'FF; int h(int j = 2) try { } catch (...) { }\n\
+            __attribute__((packed)) int k() __attribute__((cold)) { return 1; } extern \"C\" int l() { return 1; }\n\
+            int o() __asm__(\"p\"); inline int o() { return 1; } int q() asm(\"t\"); unsigned long (u)(int v) { return w(1); }\n";
         let found: Vec<_> = functions(text).into_iter().filter(|n| n.len() == 1).collect();
-        assert_eq!(found, ["a", "e", "h", "k", "l"]);
+        assert_eq!(found, ["S", "a", "e", "h", "k", "l", "m", "o", "p", "u", "x"]);
     }
 }

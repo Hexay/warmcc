@@ -21,10 +21,14 @@ fn contains(text: &[u8], needle: &str) -> bool {
     text.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
+/// What clang says if it cannot write.
+const OUTSIDE: [&str; 5] =
+    ["No space left on device", "Disk quota exceeded", "File too large", "Input/output error", "Read-only file system"];
+
 /// `None` if clang rejects the input. A failure for any other reason must not be held against a header.
 pub fn if_ok(out: Output) -> io::Result<Option<Output>> {
-    if child::was_stopped(out.status) || contains(&out.stderr, "No space left on device") {
-        return Err(io::Error::other("clang was stopped, or the disk is full"));
+    if child::was_stopped(out.status) || OUTSIDE.iter().any(|e| contains(&out.stderr, e)) {
+        return Err(io::Error::other("clang was stopped, or could not write"));
     }
     Ok(out.status.success().then_some(out))
 }
@@ -170,6 +174,7 @@ impl Job {
         }
         marked.extend(sections);
         pragmas::add_users(&texts, &mut marked);
+        emitted::save_naming_macros(dir, &texts)?;
         fs::write(dir.join("marked"), marked.into_iter().collect::<Vec<_>>().join("\n"))?;
         if pushed.is_empty() {
             return Ok(true);

@@ -3,6 +3,7 @@
 //! Clang stores `inc/./a.h` as `/project/inc/a.h`. That shows in messages, and in what `__builtin_FILE()` gives inside
 //! a template, which `assert` and `std::source_location` use. Both are put back to the name clang first used.
 
+use crate::deps;
 use crate::text::is_word;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -31,7 +32,9 @@ impl Paths {
                 }
             }
         }
-        out.retain(|stored, file| *stored != file.name);
+        // Clang maps every name that starts like this one, unless a longer one matches.
+        let changed: Vec<_> = out.iter().filter(|(s, f)| **s != f.name).map(|(s, _)| s.clone()).collect();
+        out.retain(|stored, file| *stored != file.name || changed.iter().any(|c| stored.starts_with(c.as_str())));
         Some(Self(out.into_iter().map(|(stored, file)| (stored, file.name)).collect()))
     }
 
@@ -49,6 +52,13 @@ impl Paths {
         Ok(Self(text.lines().filter_map(|l| l.split_once('\t')).map(|(s, n)| (s.into(), n.into())).collect()))
     }
 
+    /// Whether clang takes one of these headers, which it read later, for one whose name it starts with.
+    pub fn mistake_any(&self, headers: &[String]) -> bool {
+        let directories = if self.is_empty() { Vec::new() } else { deps::working_directories() };
+        let stored = |h: &String| directories.iter().map(|d| stored_name(&d.join(h))).collect::<Vec<_>>();
+        headers.iter().flat_map(stored).any(|h| self.0.keys().any(|k| h != *k && h.starts_with(k.as_str())))
+    }
+
     /// Makes clang use the original names in the program.
     pub fn flags(&self) -> Vec<OsString> {
         if self.is_empty() {
@@ -61,11 +71,11 @@ impl Paths {
 
     /// Whether an object holds a stored name after all, as UndefinedBehaviorSanitizer makes it.
     pub fn remain_in(&self, object: &[u8]) -> bool {
-        let lengths: BTreeSet<_> = self.0.keys().map(String::len).collect();
+        let lengths: BTreeSet<_> = self.0.iter().filter(|(s, n)| s != n).map(|(s, _)| s.len()).collect();
         let Some((first, last)) = self.0.keys().next().zip(self.0.keys().next_back()) else { return false };
         // Names are sorted, so what the first and last share, all share.
         let shared = first.bytes().zip(last.bytes()).take_while(|(a, b)| a == b).count();
-        let stored = |name: &[u8]| std::str::from_utf8(name).is_ok_and(|n| self.0.contains_key(n));
+        let stored = |name: &[u8]| std::str::from_utf8(name).is_ok_and(|n| self.0.get(n).is_some_and(|name| name != n));
         let slashes = object.iter().enumerate().filter(|(_, b)| **b == b'/').map(|(i, _)| &object[i..]);
         let mut near = slashes.filter(|rest| rest.starts_with(&first.as_bytes()[..shared]));
         near.any(|rest| lengths.iter().any(|&n| rest.get(..n).is_some_and(stored)))

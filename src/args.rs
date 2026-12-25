@@ -177,7 +177,12 @@ pub fn is_plain_config(path: &Path) -> bool {
             || one_of(TAKES_VALUE, w)
             || starts(LATER_PREFIXES, w)
     };
-    !text.contains(['"', '\'', '\\', '@']) && words.all(|w| w != "-Xclang" && (!w.starts_with('-') || safe_flag(w)))
+    // Checks elsewhere look for these on the command line only.
+    let checked =
+        ["-fsanitize", "-fprofile-list", "-fxray", "-flto", "-fmacro-prefix", "-ffile-prefix", "-fmessage-length"];
+    !text.contains(['"', '\'', '\\', '@'])
+        && !checked.iter().any(|f| text.contains(f))
+        && words.all(|w| w != "-Xclang" && (!w.starts_with('-') || safe_flag(w)))
 }
 
 /// Flags that turn on `-Wunused-private-field`; see `fields`.

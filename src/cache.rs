@@ -168,9 +168,14 @@ impl Cache {
     }
 
     pub fn new_pch_dir(&self, key: &str) -> io::Result<PathBuf> {
-        let dir = self.root.join("pch").join(format!("{key}.{}", std::process::id()));
-        fs::create_dir_all(&dir)?;
+        let dir = self.root.join("pch").join(format!("{key}.{}", deps::unique()));
+        fs::create_dir(&dir)?;
         Ok(dir)
+    }
+
+    /// A name for a file that this process removes again.
+    pub fn temporary(&self) -> PathBuf {
+        self.root.join("last").join(format!(".{}", deps::unique()))
     }
 
     /// Records the text now being compiled; true if this file was last compiled with different text.
@@ -247,7 +252,7 @@ impl Cache {
     }
 
     fn write(&self, sub: &str, name: &str, text: &str) -> io::Result<()> {
-        let tmp = self.root.join(sub).join(format!(".{name}.{}", std::process::id()));
+        let tmp = self.root.join(sub).join(format!(".{name}.{}", deps::unique()));
         fs::write(&tmp, text).inspect_err(|_| drop(fs::remove_file(&tmp)))?;
         fs::rename(tmp, self.root.join(sub).join(name))
     }
