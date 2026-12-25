@@ -5,8 +5,9 @@
 //! linker takes another or none. So symbols that an object lacks are compared with those of a normal compile.
 
 use crate::check::if_ok;
+use crate::declarations;
 use crate::pragmas;
-use crate::text::{first_word, is_word};
+use crate::text::{first_word, is_word, number, quoted, raw_string};
 use crate::warm::Job;
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
@@ -37,6 +38,12 @@ pub fn save(dir: &Path, preprocessed: &str) -> io::Result<()> {
     }
     // Variables that clang uses by itself.
     names.extend(["__dso_handle", "__stack_chk_guard"].iter().filter(|v| preprocessed.contains(**v)));
+    // A header can name the symbol of its own function or variable.
+    let own = declarations::own_text(preprocessed);
+    let labels = own.split('"').skip(1).step_by(2).filter(|l| !l.is_empty() && l.chars().all(is_word));
+    if own.split(|c| !is_word(c)).any(|w| NAMES_SYMBOLS.contains(&w.trim_matches('_'))) {
+        names.extend(labels);
+    }
     let prefix = if cfg!(target_os = "macos") { "_" } else { "" };
     fs::write(dir.join(FILE), names.iter().map(|n| format!("{prefix}{n}\n{n}\n")).collect::<String>())
 }
@@ -102,32 +109,6 @@ fn functions(text: &str) -> BTreeSet<&str> {
     let labels: Vec<_> = labels.into_iter().filter(|(name, _)| found.contains(name)).map(|(_, label)| label).collect();
     found.extend(labels);
     found
-}
-
-/// `0xFF'FF` or `1.5e3f`.
-fn number(text: &str) -> &str {
-    let bytes = text.as_bytes();
-    let part = |i: usize| bytes.get(i).is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'));
-    let len = (0..bytes.len()).find(|&i| !part(i) && !(bytes[i] == b'\'' && part(i + 1))).unwrap_or(bytes.len());
-    &text[..len]
-}
-
-/// Length of a literal, with its quotes.
-fn quoted(text: &str, quote: char) -> usize {
-    let mut escaped = false;
-    let end = text.char_indices().skip(1).find(|(_, c)| {
-        let ends = !escaped && (*c == quote || *c == '\n');
-        escaped = !escaped && *c == '\\';
-        ends
-    });
-    end.map_or(text.len(), |(at, c)| at + c.len_utf8())
-}
-
-/// Length of `"x( ... )x"`.
-fn raw_string(text: &str) -> usize {
-    let Some((mark, _)) = text[1..].split_once('(') else { return 1 };
-    let end = format!("){mark}\"");
-    text.find(&end).map_or(text.len(), |at| at + end.len())
 }
 
 impl Job {

@@ -1,7 +1,9 @@
 //! Choosing, building and using the precompiled preamble of one source file.
 
+use crate::answers::Asked;
 use crate::args::Compile;
 use crate::cache::{Cache, Entry, Kind};
+use crate::declarations::words;
 use crate::inputs::linked_directories;
 use crate::paths::Paths;
 use crate::text::{normalised, without_comments};
@@ -27,7 +29,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 14;
+const FORMAT: u32 = 19;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -44,6 +46,9 @@ const KEYED_ENV: &[&str] = &[
 pub const SECOND_NAME: &str = "reaches a header by a second name";
 
 /// See `fields`.
+const SYSTEM: [&str; 3] = ["/usr/include/", "/c++/", "/lib/clang/"];
+const NAMES_FRIEND: &str = "names a template that a class befriends";
+const CHANGES_ANSWER: &str = "may change the answer of a concept";
 const MARKED_NAME: &str = "uses a name that a header marks";
 const UNUSED_FIELD: &str = "a private field may be unused";
 
@@ -186,6 +191,9 @@ impl Job {
         if !includes_more && unused(&[]) {
             return Err(UNUSED_FIELD);
         }
+        let asked = Asked::load(dir).map_err(|_| "cache cleared")?;
+        let befriended = fs::read_to_string(dir.join("friends")).map_err(|_| "cache cleared")?;
+        self.check_text(&self.text_after(entry, &[]), &asked, &befriended)?;
         let columns = messages::columns(&self.compile.shared);
         if columns.is_some_and(|c| messages::reach(&saved_warnings, c)) {
             return Err("header warnings need wrapping");
@@ -219,8 +227,10 @@ impl Job {
         if deps::reopens(&others, &headers().map(|h| h.stamp.as_deref()).collect()) {
             return Err(SECOND_NAME);
         }
-        if !marked.is_empty() && !others.is_empty() {
+        if !others.is_empty() {
             let text = self.text_after(entry, &others);
+            let project: Vec<_> = others.iter().filter(|p| !is_system(p)).cloned().collect();
+            self.check_text(&self.text_after(entry, &project), &asked, &befriended)?;
             if marked.lines().any(|name| text.contains(name)) {
                 return Err(MARKED_NAME);
             }
@@ -260,6 +270,15 @@ impl Job {
         shown.map_err(|_| "output closed")
     }
 
+    /// See `answers` and `friends`.
+    fn check_text(&self, text: &str, asked: &Asked, befriended: &str) -> Result<(), &'static str> {
+        if asked.may_change(text) {
+            return Err(CHANGES_ANSWER);
+        }
+        let uses = |name: &str| words(text).any(|w| w == name);
+        if befriended.lines().any(uses) { Err(NAMES_FRIEND) } else { Ok(()) }
+    }
+
     /// The rest of the source and the `others` that clang read for it, without comments.
     fn text_after(&self, entry: &Entry, others: &[String]) -> String {
         let source = deps::name_of(&self.compile.source);
@@ -268,4 +287,9 @@ impl Job {
         let text: Vec<_> = std::iter::once(self.source[entry.preamble_len..].to_vec()).chain(more).collect();
         without_comments(&normalised(&text.concat()))
     }
+}
+
+/// Whether a header belongs to the compiler or the system.
+fn is_system(path: &str) -> bool {
+    SYSTEM.iter().any(|dir| path.contains(dir))
 }

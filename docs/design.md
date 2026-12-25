@@ -61,6 +61,15 @@ that names the same one is compiled normally.
 `weakref` and `asm("name")`. If a precompiled header defines one, Clang forgets to emit it. So if an object lacks a symbol
 that the headers may define, and a normal compile did not lack it, the result is discarded. With `-flto` this cannot be seen.
 
+**Concepts.** Clang remembers the first answer to a question such as "can a `Point` be printed?" for the rest of a file, but
+not in a precompiled header. So if a project's headers or the source use concepts, a source that could change an answer
+compiles normally: one that defines a class those headers only declare, adds an operator or a function that a concept calls
+for one of their types, or specialises a template. See `src/answers.rs`.
+
+**Friends.** If a class befriends one instance of a template, as in `friend class Handle<int>`, Clang checks the other
+instances only where they are used, and forgets to with a precompiled header. A source that names such a template compiles
+normally. See `src/friends.rs`.
+
 **Lists of file names.** With flags such as `-fsanitize-ignorelist`, headers are only reused if their names stay as they are.
 
 **Discarded results.** If the precompiled headers worked but the result could not be used three times in a row, warmcc
@@ -116,6 +125,7 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
   a header included later uses the macro, its warning is lost.
 - A private field that becomes unused gets no warning if something else of the same name is still used in that file, or if
   the class's functions are defined by a macro or through another name for the class.
+- In C++26, a use of `p._` is accepted although the class has two members named `_`.
 - With `-g`, a template that takes a lambda from a header has the header's absolute path in its name.
 - When compiling for Windows, types without a name can get other symbol names.
 - If a source reads itself with `#embed __FILE__`, its second entry in the dependency file is missing.

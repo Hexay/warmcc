@@ -1,14 +1,17 @@
 //! `warmcc clang++ <args>`: runs the compile, skipping header parsing when it safely can. See docs/design.md.
 
+mod answers;
 mod args;
 mod attributes;
 mod cache;
 mod check;
 mod child;
 mod completes;
+mod declarations;
 mod deps;
 mod emitted;
 mod fields;
+mod friends;
 mod history;
 mod inputs;
 mod messages;

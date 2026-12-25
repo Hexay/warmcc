@@ -1,6 +1,8 @@
 //! Precompiling a preamble and proving that using it changes nothing. See docs/design.md.
 
+use crate::answers::Asked;
 use crate::cache::{Entry, Header, Kind};
+use crate::friends;
 use crate::paths::{Paths, system_files};
 use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
@@ -173,8 +175,13 @@ impl Job {
             }
         }
         marked.extend(sections);
+        Asked::new(preprocessed, &texts).save(dir)?;
         pragmas::add_users(&texts, &mut marked);
+        texts.push(args::defined_macros(&self.compile.shared));
         emitted::save_naming_macros(dir, &texts)?;
+        let mut befriended = friends::befriended(preprocessed);
+        pragmas::add_users(&texts, &mut befriended);
+        fs::write(dir.join("friends"), befriended.into_iter().collect::<Vec<_>>().join("\n"))?;
         fs::write(dir.join("marked"), marked.into_iter().collect::<Vec<_>>().join("\n"))?;
         if pushed.is_empty() {
             return Ok(true);
