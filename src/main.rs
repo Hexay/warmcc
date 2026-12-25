@@ -35,6 +35,7 @@ mod symbols;
 mod syntax;
 mod templates;
 mod text;
+mod uses;
 mod warm;
 mod whole;
 

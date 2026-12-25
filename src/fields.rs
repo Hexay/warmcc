@@ -2,10 +2,10 @@
 //!
 //! Clang warns once a class has all its functions and none has used the field. It forgets which fields were still
 //! unused when it saves a precompiled header, so this lists them from clang's syntax tree. If a source then defines
-//! the missing functions (see `completes`) and does not seem to use such a field, it must be compiled normally.
+//! the missing functions and does not use such a field (see `completes`), it must be compiled normally.
 
 use crate::copies::Copies;
-use crate::risks::last_name;
+use crate::risks::{is_function, last_name};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead};
 
@@ -43,17 +43,18 @@ struct Tree {
     copies: Copies,
     open: Vec<Class>,
     done: Vec<Class>,
-    /// Functions that got a body, by the address of any of their declarations.
+    /// Addresses of functions with a body.
     defined: HashSet<String>,
     /// How many classes have a name, and how many of them run code to start or end.
     classes: HashMap<String, (u32, u32)>,
-    /// Whether the last class was already found to run code.
     last_runs_code: bool,
     last_class: String,
-    /// Open namespaces and their depth.
+    /// With their depth.
     namespaces: Vec<(usize, String)>,
     /// How many classes have a field of a name.
     field_names: HashMap<String, u32>,
+    /// Classes that may be declared again after their definition.
+    redeclared: HashSet<String>,
     file: String,
     function: Option<(usize, Vec<String>)>,
     skipping: Option<usize>,
@@ -84,6 +85,7 @@ impl Tree {
         let kind = &node[..node.iter().position(|b| *b == b' ').unwrap_or(node.len())];
         self.close(depth);
         if self.copies.read(depth, kind, node)
+            && self.skipping.is_none()
             && let Some(class) = self.open.last_mut()
         {
             class.is_copied = true;
@@ -131,6 +133,11 @@ impl Tree {
             let name = name.filter(|n| !matches!(**n, "inline" | "nested")).unwrap_or(&"");
             self.namespaces.push((depth, (*name).to_owned()));
             return;
+        }
+        if kind == "FriendDecl" {
+            self.redeclared.extend(node.split('\'').nth(1).and_then(last_name));
+        } else if is_class && !defines && words.contains(&"prev") {
+            self.redeclared.extend(words.last().map(|n| (*n).to_owned()));
         }
         if self.skipping.is_some() {
             self.template(kind, depth, node);
@@ -249,8 +256,7 @@ impl Tree {
     }
 
     fn undefined(&self, functions: &[(String, String)]) -> Vec<String> {
-        let missing = functions.iter().filter(|(address, _)| !self.defined.contains(address));
-        missing.map(|(_, name)| name.clone()).collect()
+        functions.iter().filter(|f| !self.defined.contains(&f.0)).map(|f| f.1.clone()).collect()
     }
 
     /// What a friend still lacks: itself, or the functions of a class. `+A` stands for the definition of class `A`.
@@ -272,11 +278,13 @@ impl Tree {
             }
             missing.sort_unstable();
             missing.dedup();
-            // Clang has already warned about a class that lacks nothing.
             if missing.is_empty() {
-                continue;
+                continue; // Clang has already warned.
             }
-            let rest = format!("{}\t{}\t{}", missing.join(" "), class.path, class.name);
+            let is_inside = class.path.rsplit("::").next() != Some(&*class.name);
+            let hidden = is_inside || class.is_copied || self.redeclared.contains(&class.name);
+            let hidden = if hidden { "hidden" } else { "shown" };
+            let rest = format!("{}\t{}\t{}\t{hidden}", missing.join(" "), class.path, class.name);
             let unused = |f: &&Field| !f.referenced || (class.is_copied && !self.copies.is_used(&f.address));
             let exempt = |f: &&Field| f.exempt || f.class.as_ref().is_some_and(runs_code);
             for f in class.fields.iter().filter(unused).filter(|f| !exempt(f)) {
@@ -286,10 +294,6 @@ impl Tree {
         }
         out
     }
-}
-
-fn is_function(kind: &str) -> bool {
-    matches!(kind, "FunctionDecl" | "CXXMethodDecl" | "CXXConstructorDecl" | "CXXDestructorDecl" | "CXXConversionDecl")
 }
 
 #[cfg(test)]
