@@ -109,6 +109,9 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 
 ## Known gaps
 
+- **C++20 concepts can still give different code.** The check described above misses cases: a later header that completes a
+  class or declares an operator after an earlier header asked about it, and some declarations in a source. This only
+  concerns code where the answer to a concept changes within one file. Set `WARMCC_DISABLE=1` for such files.
 - With `-g`, a few declarations that nothing refers to are missing from the debug info, as with any Clang PCH.
   Functions and the types they use are all there; `tools/debug_info.py` compares two object files.
 - With `-g`, headers beside the source can be listed under another directory entry. Clang builds that record their
