@@ -13,6 +13,7 @@ mod emitted;
 mod fields;
 mod friends;
 mod history;
+mod immediate;
 mod inputs;
 mod instrument;
 mod messages;

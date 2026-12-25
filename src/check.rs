@@ -7,7 +7,7 @@ use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::{is_word, normalised};
 use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{args, attributes, child, deps, emitted, fields, pragmas, search};
+use crate::{args, attributes, child, deps, emitted, fields, immediate, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -178,6 +178,7 @@ impl Job {
         pragmas::add_users(&texts, &mut marked);
         texts.push(args::defined_macros(&self.compile.shared));
         emitted::save_naming_macros(dir, &texts)?;
+        immediate::save(dir, preprocessed, &texts)?;
         let mut befriended = friends::befriended(preprocessed);
         pragmas::add_users(&texts, &mut befriended);
         fs::write(dir.join("friends"), befriended.into_iter().collect::<Vec<_>>().join("\n"))?;

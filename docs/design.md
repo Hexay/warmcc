@@ -61,6 +61,10 @@ that names the same one is compiled normally.
 `weakref` and `asm("name")`. If a precompiled header defines one, Clang forgets to emit it. So if an object lacks a symbol
 that the headers may define, and a normal compile did not lack it, the result is discarded. With `-flto` this cannot be seen.
 
+**`consteval`.** A template or lambda that calls a `consteval` function with its own parameter becomes `consteval` too.
+Before version 24, Clang forgets that in a precompiled header and emits a call to a function that no object has. So a
+missing symbol that could be such a function, and that no normal compile lacked, means a normal compile.
+
 **Concepts.** Clang remembers the first answer to a question such as "can a `Point` be printed?" for the rest of a file, but
 not in a precompiled header. So warmcc has Clang list the questions that the headers ask and their answers. It does so by
 compiling a copy of the headers in which `concept C = E;` reads `concept C = asked<T> && (E) && yes<T>;`, and `requires`
@@ -113,8 +117,9 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 
 ## Known gaps
 
-- Some concept questions are not asked again: those about lambdas and other types that have no name outside a function, and
-  `requires` clauses in the standard library that are not written as a concept.
+- Some concept questions are not asked again, such as those about explicit specialisations in a namespace and clauses
+  that name only function parameters. This is being fixed. Nor are those about lambdas and other types that have no
+  name outside a function, and `requires` clauses in the standard library that are not written as a concept.
 - Code that uses a private or protected member without permission can be accepted if a template does it and the source
   reaches that template only through another name. A `requires` expression can then also say that it may.
 - With `-g`, a few declarations that nothing refers to are missing from the debug info, as with any Clang PCH.
