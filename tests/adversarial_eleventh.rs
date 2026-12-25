@@ -25,6 +25,11 @@ fn assert_same(p: &Project) -> (String, String) {
     (what, why)
 }
 
+fn assert_warm(p: &Project, change: &str) {
+    let (what, why) = assert_same(p);
+    assert_eq!(what, "warm", "{change}: {why}");
+}
+
 #[test]
 fn only_a_use_of_the_field_itself_counts() {
     let p = project("itself", &["-std=c++17", "-Wall", "-Werror"], HEADER);
@@ -33,7 +38,7 @@ fn only_a_use_of_the_field_itself_counts() {
     for line in ["if (size > 3) return;", "if (int(s.size()) > size) return;", "auto f = [this] { return size; }; f();"]
     {
         p.body(&add(line));
-        assert_eq!(assert_same(&p).0, "warm", "{line}");
+        assert_warm(&p, line);
     }
     for line in [
         "if (s.size() > 3) return;",
@@ -56,7 +61,7 @@ fn a_copied_object_does_not_use_its_fields() {
     p.body("Pair::Pair(int) {}\nPair operator+(const Pair& a, const Pair&) { return a; }");
     assert_eq!(assert_same(&p).1, UNUSED);
     p.body("Pair::Pair(int) {}\nPair operator+(const Pair& a, const Pair&) { return Pair(a.left); }");
-    assert_eq!(assert_same(&p).0, "warm");
+    assert_warm(&p, "");
 }
 
 #[test]
@@ -105,12 +110,12 @@ fn classes_that_are_hard_to_print_are_read_too() {
     let inner =
         |get: &str| format!("n::Outer::Inner::Inner() : count(1) {{}}\nint n::Outer::Inner::get() {{ {get} }}\n");
     p.body(&(flag("return value + size;") + "n::Outer::Outer() {}\n" + &inner("return count;")));
-    assert_eq!(assert_same(&p).0, "warm");
+    assert_warm(&p, "");
     p.body(
         &("class Late { friend class n::Flag; };\nnamespace n { class Flag; }\n".to_owned()
             + &flag("return value + size;")),
     );
-    assert_eq!(assert_same(&p).0, "warm");
+    assert_warm(&p, "");
     p.body(&flag("return value;"));
     assert_eq!(assert_same(&p).1, UNUSED);
     p.body(&inner("return 1;"));
@@ -126,11 +131,11 @@ fn fields_that_clang_has_not_loaded_are_read_too() {
     let p = project("loaded", &["-std=c++17", "-Wall"], header);
     p.warm_up();
     p.body("void n::Builder::build(int v) { data[0] = v; kind = v; }");
-    assert_eq!(assert_same(&p).0, "warm");
+    assert_warm(&p, "");
     p.body("void n::Builder::build(int v) { data[0] = v; }");
     assert_eq!(assert_same(&p).1, UNUSED);
     p.body("void n::Copied::set(int v) { value = v; other = v; }");
-    assert_eq!(assert_same(&p).0, "warm");
+    assert_warm(&p, "");
     p.body("void n::Copied::set(int v) { value = v; }");
     assert_eq!(assert_same(&p).1, UNUSED);
 }
