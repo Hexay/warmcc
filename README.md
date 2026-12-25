@@ -6,8 +6,9 @@ When you edit a `.cpp` file, most of the compile time goes to parsing the same h
 so only your code is compiled. In debug builds that typically makes a recompile 1.3 to 3 times faster, with the same
 machine code out.
 
-**Known problem:** if a source changes what a C++20 concept says about a type that its headers already asked about, the
-code can differ from plain Clang's. This is being fixed; until then, set `WARMCC_DISABLE=1` for such code.
+**Known problem:** C++20 code can in some cases differ from plain Clang's: if a template or lambda in a header calls a
+`consteval` function, for example to make a `std::format_string`, or if a source changes what a concept says about a type
+that its headers already asked about. This is being fixed; until then, set `WARMCC_DISABLE=1` for such code.
 
 ## Use it
 
