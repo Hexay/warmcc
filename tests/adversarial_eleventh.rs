@@ -26,7 +26,11 @@ fn assert_same(p: &Project) -> (String, String) {
 }
 
 fn assert_warm(p: &Project, change: &str) {
-    let (what, why) = assert_same(p);
+    let (mut what, mut why) = assert_same(p);
+    // Learned from one normal compile. Which names it takes depends on the standard library.
+    if why == "new symbol names" {
+        (what, why) = assert_same(p);
+    }
     assert_eq!(what, "warm", "{change}: {why}");
 }
 
