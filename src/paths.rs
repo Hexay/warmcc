@@ -91,7 +91,7 @@ impl Paths {
             out += &rest[..at];
             rest = &rest[at..];
             // Within a longer path.
-            if out.ends_with(|c: char| is_word(c) || matches!(c, '/' | '.' | '-' | ':' | '+' | '~')) {
+            if without_colour(&out).ends_with(|c: char| is_word(c) || matches!(c, '/' | '.' | '-' | ':' | '+' | '~')) {
                 out.push('/');
                 rest = &rest[1..];
                 continue;
@@ -104,6 +104,14 @@ impl Paths {
         }
         (out + rest).into_bytes()
     }
+}
+
+/// Without a colour code at the end, such as `\x1b[1m`, of which the last letter is no part of the text.
+fn without_colour(text: &str) -> &str {
+    let code = text
+        .rsplit_once("\x1b[")
+        .filter(|(_, code)| code.strip_suffix('m').is_some_and(|c| c.bytes().all(|b| b.is_ascii_digit() || b == b';')));
+    code.map_or(text, |(before, _)| without_colour(before))
 }
 
 #[derive(Clone)]
@@ -205,5 +213,7 @@ mod tests {
         let text = b"In file included from b.cc:1:\n/p/inc/a.h:3:1: note: x\n/p/inc/a.hpp:3:1: y\n".to_vec();
         let want = "In file included from b.cc:1:\ninc/a.h:3:1: note: x\n/p/inc/a.hpp:3:1: y\n";
         assert_eq!(String::from_utf8(paths.restore(text)).unwrap(), want);
+        let coloured = b"\x1b[0m\x1b[1m/p/inc/a.h:2:3: \x1b[0m/p/inc/a.h: x".to_vec();
+        assert_eq!(paths.restore(coloured), b"\x1b[0m\x1b[1minc/a.h:2:3: \x1b[0minc/a.h: x");
     }
 }

@@ -101,6 +101,18 @@ pub fn number(text: &str) -> &str {
     &text[..len]
 }
 
+/// Length of a string, character, number or word.
+pub fn token(text: &str, before: &str) -> usize {
+    match text.chars().next() {
+        Some('"') if before.ends_with('R') => raw_string(text),
+        Some(c @ ('"' | '\'')) => quoted(text, c),
+        Some(c) if c.is_ascii_digit() => number(text).len(),
+        Some(c) if is_word(c) => first_word(text).len(),
+        Some(c) => c.len_utf8(),
+        None => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

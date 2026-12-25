@@ -1,7 +1,7 @@
 //! A source without the bodies of its plain functions, which cannot change what a concept says about a type.
 
 use crate::declarations::words;
-use crate::text::{first_word, is_word, number, quoted, raw_string};
+use crate::text::{is_word, token};
 
 /// With any of these, a body may matter to the rest of the file, or is not the body of a function.
 const OTHER: [&str; 20] = [
@@ -36,18 +36,6 @@ fn is_function(head: &str) -> bool {
     let has_type = !before[..before.len() - name.len()].trim().is_empty() || name.contains("::");
     let known = !words(head).any(|w| OTHER.contains(&w)) && !STATEMENTS.contains(&name);
     known && has_type && !name.is_empty() && !before.contains('=')
-}
-
-/// Length of a string, character, number or word.
-fn token(text: &str, before: &str) -> usize {
-    match text.chars().next() {
-        Some('"') if before.ends_with('R') => raw_string(text),
-        Some(c @ ('"' | '\'')) => quoted(text, c),
-        Some(c) if c.is_ascii_digit() => number(text).len(),
-        Some(c) if is_word(c) => first_word(text).len(),
-        Some(c) => c.len_utf8(),
-        None => 0,
-    }
 }
 
 /// Where the `{` that a text starts with is closed.

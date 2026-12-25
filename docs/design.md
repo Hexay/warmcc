@@ -40,8 +40,9 @@ been fine, but there is no cheap way to tell.
 
 **Unused private fields.** Clang forgets which private fields were still unused when it saves a precompiled header, so
 `-Wunused-private-field` (part of `-Wall`) would be lost. The background build lists those fields from Clang's syntax
-tree. If a source defines the last missing functions of such a class and does not mention the field, it is compiled
-normally.
+tree. If a source defines the last missing functions of such a class and does not use the field, it is compiled
+normally. If only a macro's argument, a string, an `#if` block or a parameter of the same name mentions the field, Clang
+expands the macros first. See `src/fields.rs`, `src/completes.rs` and `src/hidden.rs`.
 
 **New files.** warmcc records where a new file would change what an `#include` or `__has_include` finds, and looks there
 before each reuse. It also compares everything on disk at the start and end of the background build. Headers that ask
@@ -70,7 +71,8 @@ headers that contain one are not reused. The standard libraries contain none. Se
 not in a precompiled header. So warmcc has Clang list the questions that the headers ask and their answers. It does so by
 compiling a copy of the headers in which `concept C = E;` reads `concept C = asked<T> && (E) && yes<T>;`, and `requires`
 clauses likewise. Headers with a question that cannot be asked again are not reused, and if they change an answer
-themselves, fewer of them are. On a warm compile, a second Clang asks the same questions again after the source, without
+themselves, fewer of them are. Headers that declare a
+`constexpr` or `auto` friend for a template to define later are refused, since any function body could then change an answer. On a warm compile, a second Clang asks the same questions again after the source, without
 reading function bodies if it is Clang 20 or later. If an answer has changed, the source compiles normally. It is not
 asked again while only the bodies of plain functions change. In C++20 projects this can double the time
 of background builds; headers that take more than a minute to check are refused. See `src/answers.rs`, `src/question.rs` and `src/instrument.rs`.
@@ -83,6 +85,8 @@ normally. See `src/friends.rs`.
 
 **Discarded results.** If the precompiled headers worked but the result could not be used three times in a row, warmcc
 only tries again on every eighth compile, until it works or a header changes.
+
+**Damaged files.** The size of everything saved is recorded. If a file is gone or cut short, the headers are built again.
 
 **Header names.** Clang stores the header `inc/./a.h` as `/project/inc/a.h`. That would show in messages, and in what
 `assert` and `std::source_location` report from templates. warmcc puts the original names back. If a header is included under two names and it is not clear
@@ -136,8 +140,12 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
   `-fdebug-macro` and a few other flags turn warmcc off: see `src/args.rs`.
 - A source that mentions a macro its headers mark with `#pragma clang deprecated` or `final` compiles normally. If only
   a header included later uses the macro, its warning is lost.
-- A private field that becomes unused gets no warning if something else of the same name is still used in that file, or if
-  the class's functions are defined by a macro or through another name for the class.
+- A private field that becomes unused gets no warning if that file still uses a field of another class with the same name,
+  or if the class's functions are defined by a macro or through another name for the class.
+- If headers ask a concept about a type in an unnamed namespace, `-Wunused-function` can word its warning about a function
+  for that type in another way.
+- With UndefinedBehaviorSanitizer and headers found through a relative path, or with both `-flto` and `-g`, most results
+  cannot be used, so there is little or no gain.
 - In C++26, a use of `p._` is accepted although the class has two members named `_`.
 - With `-g`, a template that takes a lambda from a header has the header's absolute path in its name.
 - When compiling for Windows, types without a name can get other symbol names.

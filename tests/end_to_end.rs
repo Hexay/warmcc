@@ -174,7 +174,8 @@ fn a_preamble_that_stops_working_is_dropped() {
     let p = Project::new("broken", &["-O0"], HEADER);
     p.warm_up();
     let pch = fs::read_dir(p.dir.join("cache/pch")).unwrap().next().unwrap().unwrap().path().join("p.pch");
-    fs::write(&pch, "not a precompiled header").unwrap();
+    // Of another size it would just be built again.
+    fs::write(&pch, vec![b'x'; fs::metadata(&pch).unwrap().len() as usize]).unwrap();
     p.body("int g() { return f(); }");
     let (_, why, out) = p.warmcc();
     assert_eq!((why.as_str(), out.status.success(), out.stderr.is_empty()), ("warm compile failed", true, true));

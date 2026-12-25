@@ -6,11 +6,6 @@ When you edit a `.cpp` file, most of the compile time goes to parsing the same h
 so only your code is compiled. In debug builds that typically makes a recompile 1.3 to 3 times faster, with the same
 machine code out.
 
-**Known problem:** before v0.1.19, C++20 code could silently differ from plain Clang's if a template or lambda in a header
-calls a `consteval` function, for example to make a `std::format_string`, or if a source changes what a concept says about
-a type that its headers already asked about. The known cases are fixed except [rare ones](docs/design.md), but no
-independent review has confirmed it yet. Until then, `WARMCC_DISABLE=1` is the safe choice for such code.
-
 ## Use it
 
 Download it for Linux (swap `x86_64` for `aarch64` on ARM):
@@ -102,6 +97,8 @@ That comparison exists for a reason: Clang's own precompiled headers can
 [initialize globals in the wrong order](docs/clang-init-order.md).
 
 ## Limits
+
+Update if you have a version before 0.1.19: those could silently get some C++20 code wrong.
 
 It is a young project, tested with Clang 18 to 23 on Linux and Apple Clang on macOS. The unreleased Clang 24
 works too. It does not speed up clean builds, the first compile after a header edit, or GCC. Each file's headers take 10

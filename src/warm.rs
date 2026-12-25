@@ -6,7 +6,7 @@ use crate::friends::{check_text, is_system};
 use crate::inputs::linked_directories;
 use crate::paths::Paths;
 use crate::text::{normalised, without_comments};
-use crate::{child, completes, deps, emitted, messages, names};
+use crate::{child, deps, emitted, messages, names, whole};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -28,7 +28,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 25;
+const FORMAT: u32 = 26;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -133,6 +133,9 @@ impl Job {
             fs::remove_dir_all(&dir)?;
         }
         let (entry, culprit) = result?;
+        if entry.dir.is_some() {
+            whole::seal(&dir)?;
+        }
         cache.store(&self.key, &entry)?;
         Ok(match &entry.dir {
             _ if culprit.is_empty() => "done".into(),
@@ -180,7 +183,7 @@ impl Job {
             return Err(MARKED_NAME);
         }
         let unused = |others: &[String]| {
-            !at_risk.is_empty() && completes::may_be_unused(&at_risk, &self.text_after(entry, others))
+            self.leaves_field_unused(cache, dir, entry.preamble_len, &at_risk, &self.text_after(entry, others))
         };
         // Without further headers the answer is known before clang runs.
         let includes_more = body.contains("include") && self.text_after(entry, &[]).contains("include");

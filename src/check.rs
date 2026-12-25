@@ -7,7 +7,7 @@ use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::{is_word, normalised};
 use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{args, attributes, child, deps, emitted, fields, pragmas, search};
+use crate::{args, attributes, child, completes, deps, emitted, fields, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -54,6 +54,7 @@ impl Job {
             && !inputs.unclear
             && pragmas::unsafe_one(&text).is_none()
             && !pragmas::allocates_by_type(&text)
+            && !friends::are_defined_later(&text)
             && self.names_can_be_kept(dir, &text)?
             && self.precompile(dir, preamble)?
             && self.behaves_the_same(dir, len)?
@@ -119,8 +120,13 @@ impl Job {
         paths.save(dir)?;
         // Clang looks for the stored names in these lists, and bitcode hides the names that sanitizers put there.
         let by_path = |f: &String| {
-            let lists =
-                ["-fsanitize-ignorelist=", "-fsanitize-blacklist=", "-fsanitize-system-", "-fsanitize-coverage-"];
+            let lists = [
+                "-fsanitize-ignorelist=",
+                "-fsanitize-blacklist=",
+                "-fsanitize-system-",
+                "-fsanitize-coverage-",
+                "-fsanitize-undefined-strip",
+            ];
             lists.iter().chain(&["-fprofile-list=", "-fxray-"]).any(|l| f.starts_with(l))
         };
         let flags = || self.compile.shared.iter();
@@ -180,6 +186,7 @@ impl Job {
         pragmas::add_users(&texts, &mut marked);
         texts.push(args::defined_macros(&self.compile.shared));
         emitted::save_naming_macros(dir, &texts)?;
+        completes::save_macros(dir, &texts)?;
         let mut befriended = friends::befriended(preprocessed);
         pragmas::add_users(&texts, &mut befriended);
         fs::write(dir.join("friends"), befriended.into_iter().collect::<Vec<_>>().join("\n"))?;

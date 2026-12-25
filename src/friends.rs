@@ -11,6 +11,19 @@ use std::collections::BTreeSet;
 const SYSTEM: [&str; 3] = ["/usr/include/", "/c++/", "/lib/clang/"];
 const NAMES_FRIEND: &str = "names a template that a class befriends";
 
+/// Whether a friend is declared whose body can change what a constant expression or a concept says. A template can add
+/// that body from anywhere, even from within a function, and the question is not asked again for those.
+pub fn are_defined_later(preprocessed: &str) -> bool {
+    let text = own_text(preprocessed);
+    places(&text, "friend").any(|at| {
+        let friend = &text[at..at + text[at..].find([';', '{']).unwrap_or(0)];
+        let is_constant = words(friend).any(|w| matches!(w, "constexpr" | "consteval"));
+        let is_deduced = words(friend).any(|w| w == "auto") && !friend.contains("->");
+        let has_body = text[at + friend.len()..].starts_with('{') || words(friend).last() == Some("default");
+        (is_constant || is_deduced) && !has_body && friend.contains('(')
+    })
+}
+
 /// Where a word stands by itself.
 fn places<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
     let alone = move |at: &usize| !text[..*at].ends_with(is_word) && !text[at + word.len()..].starts_with(is_word);

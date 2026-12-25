@@ -14,6 +14,7 @@ mod deps;
 mod emitted;
 mod fields;
 mod friends;
+mod hidden;
 mod history;
 mod immediate;
 mod inputs;
@@ -32,6 +33,7 @@ mod symbols;
 mod templates;
 mod text;
 mod warm;
+mod whole;
 
 use args::Compile;
 use cache::{Cache, Entry};
@@ -196,7 +198,9 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
 
 fn try_warm(argv: &[OsString], cache: &Cache, job: &Job, entry: Option<&Entry>) -> Result<(), &'static str> {
     let edited = cache.source_was_edited(&job.file_key, &warm::hash(&[&job.source]));
-    let header_changed = entry.is_some_and(|e| !e.is_fresh() || job.plan_id() != e.plan);
+    let header_changed = entry.is_some_and(|e| {
+        !e.is_fresh() || job.plan_id() != e.plan || e.dir.as_ref().is_some_and(|dir| !whole::is_whole(dir))
+    });
     let Some(entry) = entry.filter(|_| !header_changed) else {
         // Someone is working on this file: its text changed, or it was warm until a header did.
         let warming = edited || (header_changed && cache.used_recently(&job.key));
