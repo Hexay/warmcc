@@ -44,12 +44,12 @@ const ELF32: Elf = Elf {
     symbol_section: 14,
 };
 
-fn number(bytes: &[u8], at: usize, size: usize) -> Option<usize> {
+pub fn number(bytes: &[u8], at: usize, size: usize) -> Option<usize> {
     let field = bytes.get(at..at.checked_add(size)?)?;
     Some(field.iter().rev().fold(0, |n, b| n << 8 | usize::from(*b)))
 }
 
-fn part(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
+pub fn part(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
     bytes.get(at..at.checked_add(len)?)
 }
 

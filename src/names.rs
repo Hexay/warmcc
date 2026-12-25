@@ -7,7 +7,7 @@
 //! that function's ABI tag, as in `split[abi:cxx11]`. Another file may then ask the linker for the other name. A normal
 //! compile shows the right ones, so those are remembered.
 
-use crate::symbols;
+use crate::{bitcode, symbols};
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -21,9 +21,15 @@ pub fn in_object(path: &Path, expected: Option<&HashSet<Vec<u8>>>) -> Option<Nam
     // Reading a pipe would never end.
     fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
     let object = fs::read(path).ok()?;
+    let is_expected = |s: &[u8]| expected.is_none_or(|e| e.contains(s));
+    if let Some(all) = bitcode::symbols(&object) {
+        let names =
+            all.iter().flat_map(|s| at_risk(s.name).chain((s.is_undefined && is_expected(s.name)).then_some(s.name)));
+        return Some(names.map(hashed).collect());
+    }
     // In a format that is not understood, take every name in it for one that is missing.
     let lacks = symbols::undefined(&object).unwrap_or_else(|| object.split(|b| !in_name(b)).collect());
-    let lacks = lacks.into_iter().filter(|s| expected.is_none_or(|e| e.contains(*s)));
+    let lacks = lacks.into_iter().filter(|s| is_expected(s));
     Some(at_risk(&object).chain(lacks).map(hashed).collect())
 }
 

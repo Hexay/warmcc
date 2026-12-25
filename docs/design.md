@@ -59,7 +59,8 @@ that names the same one is compiled normally.
 
 **Functions reached by symbol.** Clang itself calls some functions by name, such as `__cxa_pure_virtual`, and so do
 `weakref` and `asm("name")`. If a precompiled header defines one, Clang forgets to emit it. So if an object lacks a symbol
-that the headers may define, and a normal compile did not lack it, the result is discarded. With `-flto` this cannot be seen.
+that the headers may define, and a normal compile did not lack it, the result is discarded. With `-flto`,
+calls that only the linker adds, such as `memcpy` for a copy, cannot be seen. See `src/bitcode.rs`.
 
 **`consteval`.** A template or lambda that calls a `consteval` function with its own parameter becomes `consteval` too.
 Before version 24, Clang forgets that in a precompiled header. Clang's dump of the headers marks such functions, so

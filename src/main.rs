@@ -3,6 +3,7 @@
 mod answers;
 mod args;
 mod attributes;
+mod bitcode;
 mod cache;
 mod check;
 mod child;

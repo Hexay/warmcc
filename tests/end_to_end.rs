@@ -155,6 +155,21 @@ fn common_build_system_flags_stay_warm() {
 }
 
 #[test]
+fn new_functions_do_not_end_reuse_with_lto() {
+    for flags in [&["-O2", "-flto=thin"], &["-O0", "-flto"]] {
+        let p = Project::new(&format!("lto{}", flags[0]), flags, "#include <map>\n#include <string>\nint f();\n");
+        p.warm_up();
+        let lambda = "inline auto size() { return [](auto x) { return int(x.size()) + f(); }; }\n";
+        for i in 0..4 {
+            p.body(&format!("{lambda}int g{i}(const std::string& s) {{ return size()(s) + {i}; }}\nint more_{i};"));
+            let (what, why, _) = p.warmcc();
+            assert!(i == 0 || what == "warm", "{flags:?} {i}: {why}");
+            p.assert_same_object();
+        }
+    }
+}
+
+#[test]
 fn a_preamble_that_stops_working_is_dropped() {
     let p = Project::new("broken", &["-O0"], HEADER);
     p.warm_up();
