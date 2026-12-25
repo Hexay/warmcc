@@ -48,7 +48,8 @@ pub fn without_comments(text: &str) -> String {
         } else if from.starts_with("//") {
             rest = &from[from.find('\n').unwrap_or(from.len())..];
         } else if from.starts_with('"') && !(out.ends_with('\'') && from[1..].starts_with('\'')) {
-            let end = string_end(from);
+            let raw = ["R", "LR", "uR", "UR", "u8R"].contains(&out.rsplit(|c| !is_word(c)).next().unwrap_or_default());
+            let end = if raw { raw_string(from) } else { string_end(from) };
             out += &from[..end];
             rest = &from[end..];
         } else {
@@ -98,30 +99,6 @@ pub fn number(text: &str) -> &str {
     let part = |i: usize| bytes.get(i).is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'));
     let len = (0..bytes.len()).find(|&i| !part(i) && !(bytes[i] == b'\'' && part(i + 1))).unwrap_or(bytes.len());
     &text[..len]
-}
-
-/// Text with every string and character replaced by an empty string, and without directives.
-pub fn without_literals(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    let mut last = "";
-    while let Some(c) = text[at..].chars().next() {
-        let rest = &text[at..];
-        let word = if c.is_ascii_digit() { number(rest) } else { first_word(rest) };
-        let len = match c {
-            _ if !word.is_empty() => word.len(),
-            '#' if out.trim_end_matches(' ').is_empty() || out.trim_end_matches(' ').ends_with('\n') => {
-                rest.find('\n').unwrap_or(rest.len())
-            }
-            '"' if last.ends_with('R') => raw_string(rest),
-            '"' | '\'' => quoted(rest, c),
-            _ => c.len_utf8(),
-        };
-        out += if !word.is_empty() || !matches!(c, '#' | '"' | '\'') { &rest[..len] } else { "\"\"" };
-        last = word;
-        at += len;
-    }
-    out
 }
 
 #[cfg(test)]

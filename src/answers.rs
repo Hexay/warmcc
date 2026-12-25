@@ -1,256 +1,265 @@
-//! Concepts whose answer a source changes after a header asked.
+//! Concepts whose answer changes after a header asked.
 //!
 //! Clang remembers the first answer for the rest of a file, as in "can a `Point` be printed?", but forgets it in a
-//! precompiled header. So if the headers of a project use concepts, a source that may change an answer is compiled
-//! normally: one that completes a class, declares an operator or a function that a concept calls, or specialises a
-//! template.
+//! precompiled header. So warmcc lists the questions that the headers ask, with their answers, and asks them again after
+//! the source. If an answer is another one by then, the source is compiled normally.
 
-use crate::declarations::{
-    after, called_by_concepts, classes, declarations, function, own_text, typedefs, types, words,
-};
-use crate::pragmas;
-use crate::text::{is_word, without_literals};
-use std::collections::BTreeSet;
-use std::path::Path;
+use crate::cache::Cache;
+use crate::check::if_ok;
+use crate::declarations::words;
+use crate::deps;
+use crate::instrument::{Constraint, instrument};
+use crate::skeleton::skeleton;
+use crate::text::{is_word, normalised, without_comments};
+use crate::warm::{Job, hash, warm_flags};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::SystemTime;
 use std::{fs, io};
 
-const FILE: &str = "answers";
-const USE_CONCEPTS: [&str; 3] = ["concept", "requires", "compare_three_way"];
-const OPENS_STD: &str = "using namespace std";
+const FILE: &str = "questions";
+const REMEMBERED: &str = "answers";
+/// Name of the text with the questions in clang's messages.
+const PLACE: &str = "warmcc-question";
+/// Always asked, to see that the list can be read.
+const KNOWN: &str = "constexpr bool __wcc_known = ::__wcc_asked<-1, ::__wcc_t<int>>;\n";
 
-/// What could change an answer. Empty if no header has concepts.
-#[derive(Default, Debug)]
-pub struct Asked {
-    /// Types that the project's headers name.
-    types: BTreeSet<String>,
-    /// Classes that they declare but do not define.
-    open: BTreeSet<String>,
-    /// Functions that concepts call.
-    functions: BTreeSet<String>,
-    /// Those of the functions, and operators, that the project's headers declare already.
-    declared: BTreeSet<String>,
-    /// Macros that may declare one of those, or an operator.
-    macros: BTreeSet<String>,
-    /// Names of the standard concepts, if the project's headers use none. A source may still use one.
-    only_with: BTreeSet<String>,
-}
+/// Number of a constraint and its arguments, as in `__wcc_t<int>`.
+type Question = (i32, Vec<String>);
 
-impl Asked {
-    /// Takes preprocessed text and the texts of all headers.
-    pub fn new(preprocessed: &str, headers: &[String]) -> Self {
-        let own = own_text(preprocessed);
-        let mut only_with: BTreeSet<_> = after(preprocessed, &["concept"]).map(str::to_owned).collect();
-        if only_with.is_empty() {
-            return Self::default();
-        }
-        let text = without_literals(&own);
-        if uses_concepts(&text, &only_with) {
-            only_with.clear();
-        } else if own.contains(OPENS_STD) {
-            only_with.insert(OPENS_STD.to_owned());
-        }
-        let (types, open) = types(&own);
-        let functions: BTreeSet<_> = called_by_concepts(preprocessed);
-        let heads = declarations(&text)
-            .into_iter()
-            .filter(|(h, _)| h.contains("operator") || words(h).any(|w| functions.contains(w)));
-        let declared = heads.filter_map(|(h, _)| signature(h)).collect();
-        let mut macros = functions.clone();
-        macros.insert("operator".to_owned());
-        pragmas::add_users(headers, &mut macros);
-        macros.retain(|m| !functions.contains(m) && m != "operator");
-        Self { types, open, functions, declared, macros, only_with }
-    }
-
-    pub fn save(&self, dir: &Path) -> io::Result<()> {
-        let all = [&self.types, &self.open, &self.functions, &self.declared, &self.macros, &self.only_with];
-        fs::write(dir.join(FILE), all.map(|names| names.iter().cloned().collect::<Vec<_>>().join("\t")).join("\n"))
-    }
-
-    pub fn load(dir: &Path) -> io::Result<Self> {
-        let text = fs::read_to_string(dir.join(FILE))?;
-        let mut lines = text.split('\n').map(|l| l.split('\t').filter(|n| !n.is_empty()).map(str::to_owned).collect());
-        let mut next = || lines.next().unwrap_or_default();
-        let (types, open, functions) = (next(), next(), next());
-        Ok(Self { types, open, functions, declared: next(), macros: next(), only_with: next() })
-    }
-
-    /// Whether text without comments, from the source or a later header of the project, may change an answer.
-    pub fn may_change(&self, text: &str) -> bool {
-        if self.types.is_empty() && self.functions.is_empty() {
-            return false;
-        }
-        if !self.only_with.is_empty() && !uses_concepts(&without_literals(text), &self.only_with) {
-            return false;
-        }
-        let source = Source::new(text, self);
-        let text = without_literals(text);
-        declarations(&text)
-            .into_iter()
-            .any(|(head, body)| (body && self.completes(head, &source)) || self.adds(head, &source))
-    }
-
-    /// Defines `struct Later`, or specialises a class. Clang rejects `struct A<B>` after a use if `A` was defined.
-    fn completes(&self, head: &str, source: &Source) -> bool {
-        let Some((name, rest)) = classes(head).last() else { return false };
-        let defined = self.types.contains(name) && !self.open.contains(name);
-        if rest.starts_with('<') {
-            return !(defined && is_full_specialisation(head)) && !source.templates.contains(name);
-        }
-        self.only_with.is_empty() && self.open.contains(name)
-    }
-
-    /// Declares an operator or a function that a concept may find for a type of the headers, or specialises something.
-    fn adds(&self, head: &str, source: &Source) -> bool {
-        if words(head).any(|w| self.macros.contains(w) || source.macros.contains(w)) {
-            return true;
-        }
-        if first(head) == "using" {
-            // Neither `using namespace a` nor `using a = b` adds a function to the namespace of a type.
-            let last = words(head).last().unwrap_or_default();
-            let ours = !head.contains("std::") && (head.contains("operator") || self.functions.contains(last));
-            return ours && !head.contains('=') && !head.contains("namespace");
-        }
-        if is_full_specialisation(head) && classes(head).next().is_none() {
-            return true;
-        }
-        let Some((name, parameters)) = function(head) else { return false };
-        let before = head[..name.as_ptr() as usize - head.as_ptr() as usize].trim_end();
-        let operator = name.strip_prefix("operator").is_some_and(|o| !is_member_only(o.trim()));
-        if before.is_empty()
-            || before.ends_with("::")
-            || before.contains('=')
-            || !(operator || self.functions.contains(name))
+/// Questions with their answers, from the dump of a rewritten text.
+fn read(dump: &str) -> BTreeMap<Question, bool> {
+    let mut out = BTreeMap::new();
+    let mut current: Option<(bool, Vec<&str>)> = None;
+    for line in dump.lines().chain(["VarTemplateSpecializationDecl"]) {
+        if line.contains("VarTemplateSpecializationDecl") {
+            if let Some((yes, list)) = current.take()
+                && let Some((n, arguments)) = list.split_first()
+                && let Ok(n) = n.parse()
+            {
+                *out.entry((n, arguments.iter().map(|a| (*a).to_owned()).collect())).or_insert(false) |= yes;
+            }
+            let mut names = words(line);
+            current = names.find(|w| matches!(*w, "__wcc_asked" | "__wcc_yes")).map(|w| (w == "__wcc_yes", Vec::new()));
+        } else if let Some((_, list)) = &mut current
+            && let Some((_, argument)) = line.split_once("TemplateArgument ")
+            && let Some(("integral " | "type ", quoted)) = argument.split_once('\'')
         {
-            return false;
+            // `'A':'n::A'` if it was written in another way than its full name.
+            let full = quoted.rsplit("':'").next().unwrap_or(quoted);
+            list.push(full.strip_suffix('\'').unwrap_or(full));
         }
-        let about = |types: &BTreeSet<String>| words(parameters).any(|w| types.contains(w));
-        let concerns = source.in_std || head.contains("template") || about(&self.types) || about(&source.names);
-        let local = about(&source.local) && !parameters.contains('=');
-        concerns && !local && !signature(head).is_some_and(|s| self.declared.contains(&s))
     }
+    out
 }
 
-/// Whether a text uses one of the standard concepts, or has its own. `view` can also be a variable, `std::view` cannot.
-fn uses_concepts(text: &str, standard: &BTreeSet<String>) -> bool {
-    let open = text.contains(OPENS_STD) || standard.contains(OPENS_STD);
-    words(text).any(|word| {
-        let at = word.as_ptr() as usize - text.as_ptr() as usize;
-        let qualified = open || text[..at].trim_end().ends_with("::");
-        let ranges = word == "ranges" && text[at + word.len()..].trim_start().starts_with("::");
-        USE_CONCEPTS.contains(&word) || ranges || (qualified && standard.contains(word))
+/// Whether a type is, or contains, one that a project may complete or extend.
+fn names_other_type(argument: &str) -> bool {
+    const KEYWORDS: &str = " const volatile unsigned signed char short int long float double bool void wchar_t char8_t \
+        char16_t char32_t __int128 nullptr_t noexcept true false __wcc_t __wcc_v restrict _Float16 __float128 ";
+    let mut in_std = false;
+    let mut at = 0;
+    argument.split(|c| !is_word(c)).any(|word| {
+        let after = &argument[(at + word.len()).min(argument.len())..];
+        let qualified = argument[..at].ends_with("::");
+        at += word.len() + after.chars().next().map_or(0, char::len_utf8);
+        if word.is_empty() || word.starts_with(|c: char| c.is_ascii_digit()) {
+            return false;
+        }
+        in_std = if qualified { in_std } else { matches!(word, "std" | "__gnu_cxx") };
+        !in_std && !KEYWORDS.contains(&format!(" {word} "))
     })
 }
 
-/// What a source declares by itself.
-struct Source {
-    /// Other names for types, and `auto`.
-    names: BTreeSet<String>,
-    /// Types that no header knows and nothing converts to.
-    local: BTreeSet<String>,
-    /// Class templates that no header knows.
-    templates: BTreeSet<String>,
-    /// Macros that may declare an operator.
-    macros: BTreeSet<String>,
-    in_std: bool,
+/// One line of C++ that fails to compile if the answer has changed. Clang ignores access where it instantiates explicitly.
+fn ask_again(id: usize, constraint: &Constraint, arguments: &[String], yes: bool) -> Option<String> {
+    let (mut parameters, mut names, mut values) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, argument) in arguments.iter().enumerate() {
+        let (kind, value) = argument.trim_start_matches("::").strip_prefix("__wcc_")?.split_once('<')?;
+        parameters.push(format!("{} A{i}", if kind == "t" { "class" } else { "auto" }));
+        names.push(format!("A{i}"));
+        values.push(value.strip_suffix('>')?.trim().replace("(anonymous namespace)::", ""));
+    }
+    let (parameters, names, values) = (parameters.join(", "), names.join(", "), values.join(", "));
+    // Nobody can name these, so nobody can declare anything for them alone.
+    if values.contains("(lambda") || values.contains("(unnamed") {
+        return None;
+    }
+    let name = &constraint.name;
+    Some(format!(
+        "template <{parameters}> struct __wcc_{id} {{ static_assert({name}<{names}> == {yes}); }}; template struct __wcc_{id}<{values}>;"
+    ))
 }
 
-impl Source {
-    fn new(text: &str, asked: &Asked) -> Self {
-        let names = after(text, &["using"]).chain(typedefs(text)).chain(["auto", "decltype"]);
-        let names: BTreeSet<_> = names.map(str::to_owned).collect();
-        let (all, open) = types(text);
-        let converts = |name: &str| text.split(name).skip(1).any(|t| t.trim_start().starts_with('('));
-        let ours = |n: &String| !asked.types.contains(n) && !names.contains(n) && !open.contains(n) && !converts(n);
-        let local = all.into_iter().filter(ours).collect();
-        let templates = declarations(text).into_iter().filter(|(head, _)| first(head) == "template");
-        let templates =
-            templates.filter_map(|(head, _)| classes(head).last()).filter(|(_, rest)| !rest.starts_with('<'));
-        let templates = templates.map(|(name, _)| name.to_owned()).filter(|n| !asked.types.contains(n)).collect();
-        let mut macros = BTreeSet::from(["operator".to_owned()]);
-        pragmas::add_users(&[text.to_owned()], &mut macros);
-        macros.remove("operator");
-        let in_std = after(text, &["namespace"]).any(|n| n == "std");
-        Self { names, local, templates, macros, in_std }
+/// Lines that clang complains about, and whether an answer is another one.
+fn complaints(messages: &str) -> (BTreeSet<usize>, bool) {
+    let (mut lines, mut changed) = (BTreeSet::new(), false);
+    for message in messages.lines().filter(|m| m.contains("error: ")) {
+        changed |= message.contains("static assertion failed") && message.starts_with(PLACE);
+        let place = message.strip_prefix(PLACE).and_then(|m| m.strip_prefix(':'));
+        lines.extend(place.and_then(|p| p.split(':').next()?.parse::<usize>().ok()));
+    }
+    (lines, changed)
+}
+
+/// A second clang that asks the questions after a source, while the first one compiles it.
+pub struct Asking {
+    clang: Child,
+    text: PathBuf,
+}
+
+impl Asking {
+    pub fn all_as_before(mut self) -> bool {
+        self.clang.wait().is_ok_and(|s| s.success())
     }
 }
 
-fn first(head: &str) -> &str {
-    words(head).next().unwrap_or_default()
+impl Drop for Asking {
+    fn drop(&mut self) {
+        let _ = self.clang.kill();
+        let _ = self.clang.wait();
+        let _ = fs::remove_file(&self.text);
+    }
 }
 
-fn is_full_specialisation(head: &str) -> bool {
-    let list = head.trim_start().strip_prefix("template").map(str::trim_start);
-    list.and_then(|l| l.strip_prefix('<')).is_some_and(|l| l.trim_start().starts_with('>'))
+impl Job {
+    /// Lists the questions about types of the project in `questions`. False if a header changes the answer of another.
+    pub fn answers_are_kept(&self, dir: &Path, len: usize, preprocessed: &str) -> io::Result<bool> {
+        let list = dir.join(FILE);
+        let Some((text, constraints)) = instrument(preprocessed) else { return fs::write(list, "").map(|()| true) };
+        let probe = dir.join("probe.cc");
+        fs::write(&probe, text + "\n" + KNOWN)?;
+        let mut c = self.clang();
+        c.args(["-w", "-fsyntax-only", "-fno-color-diagnostics", "-Xclang", "-ast-dump"]);
+        c.args(["-Xclang", "-ast-dump-filter=__wcc_", "-x", "c++"]).arg(&probe);
+        let Some(dump) = if_ok(c.output()?)? else { return Ok(false) };
+        let mut questions = read(&String::from_utf8_lossy(&dump.stdout));
+        if questions.remove(&(-1, vec!["__wcc_t<int>".to_owned()])).is_none() {
+            return Ok(false);
+        }
+        let defined = || constraints.iter().filter(|c| !c.definition.is_empty());
+        let mut lines: Vec<String> = defined().map(|c| c.definition.clone()).collect();
+        // Clauses of the project. If they cannot be asked again, nobody knows whether they still hold.
+        let ours = defined().enumerate().filter(|(_, c)| !c.in_system_header).map(|(i, _)| i + 1);
+        let ours: BTreeSet<_> = ours.collect();
+        for (id, ((n, arguments), yes)) in questions.iter().enumerate() {
+            let Some(constraint) = usize::try_from(*n).ok().and_then(|n| constraints.get(n)) else { continue };
+            if !constraint.in_system_header || arguments.iter().any(|a| names_other_type(a)) {
+                lines.extend(ask_again(id, constraint, arguments, *yes));
+            }
+        }
+        // Clang can print types that have no name here, such as those inside functions. Leave out what it rejects.
+        for _ in 0..3 {
+            let questions = lines.join("\n");
+            fs::write(&probe, [&self.source[..len], after_source(&questions).as_bytes()].concat())?;
+            let mut c = self.asking(dir, len, &probe)?;
+            let out: Output = c.output()?;
+            let messages = String::from_utf8_lossy(&out.stderr).into_owned();
+            if if_ok(out)?.is_some() {
+                return fs::write(list, questions).map(|()| true);
+            }
+            let (rejected, changed) = complaints(&messages);
+            if changed || rejected.is_empty() || !rejected.is_disjoint(&ours) {
+                return Ok(false);
+            }
+            for line in rejected {
+                lines.get_mut(line.wrapping_sub(1)).map(String::clear);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Reads a text in place of the source, without the bodies of its functions.
+    fn asking(&self, dir: &Path, len: usize, text: &Path) -> io::Result<Command> {
+        let mut c = self.clang();
+        c.args(warm_flags(dir, len)?).args(["-w", "-fsyntax-only", "-Xclang", "-skip-function-bodies"]);
+        c.args([
+            "-fno-color-diagnostics",
+            "-fno-caret-diagnostics",
+            "-ferror-limit=0",
+            "-Wno-fatal-errors",
+            "-x",
+            "c++",
+        ]);
+        c.args(self.in_place_of_source(text));
+        Ok(c)
+    }
+
+    /// Whether the answers were as before when everything but the bodies of functions was the same. Also returns the
+    /// other headers read then; the caller must see that they are still the ones.
+    pub fn asked_before(&self, dir: &Path, len: usize) -> Option<Vec<String>> {
+        let known = fs::read_to_string(dir.join(REMEMBERED)).ok()?;
+        let mut lines = known.lines();
+        lines.next().filter(|first| *first == self.outline(len))?;
+        let is_same = |line: &str| {
+            let (path, stamp) = line.split_once('\t')?;
+            (deps::stamp(Path::new(path)).as_deref() == Some(stamp)).then(|| path.to_owned())
+        };
+        lines.map(is_same).collect()
+    }
+
+    /// `text` is that of the source and the `others`, read after `started`.
+    pub fn remember_answers(&self, dir: &Path, len: usize, others: &[String], text: &str, started: SystemTime) {
+        // Either may read differently next time without a change to any of these files.
+        let settled = others.iter().all(|p| deps::is_older(Path::new(p), started))
+            && !["__has_include", "__has_embed"].iter().any(|q| text.contains(q));
+        let stamps: Option<Vec<_>> =
+            others.iter().map(|p| Some(format!("{p}\t{}", deps::stamp(Path::new(p))?))).collect();
+        if let Some(stamps) = stamps.filter(|_| settled) {
+            let lines: Vec<_> = std::iter::once(self.outline(len)).chain(stamps).collect();
+            let _ = fs::write(dir.join(REMEMBERED), lines.join("\n"));
+        }
+    }
+
+    fn outline(&self, len: usize) -> String {
+        hash(&[skeleton(&without_comments(&normalised(&self.source[len..]))).as_bytes()])
+    }
+
+    /// Starts asking again. `None` if the headers asked nothing.
+    pub fn ask(&self, cache: &Cache, dir: &Path, len: usize) -> io::Result<Option<Asking>> {
+        let questions = fs::read_to_string(dir.join(FILE))?;
+        if questions.trim().is_empty() {
+            return Ok(None);
+        }
+        let text = cache.temporary();
+        fs::write(&text, [&self.source[..], after_source(&questions).as_bytes()].concat())?;
+        let mut c = self.asking(dir, len, &text)?;
+        let clang = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        Ok(Some(Asking { clang, text }))
+    }
 }
 
-/// `a = b`, `a[b]`, `a->b`, conversions and literals are never found outside the class of `a`.
-fn is_member_only(operator: &str) -> bool {
-    matches!(operator, "=" | "" | "[]" | "->")
-        || (operator.contains(is_word) && operator != "co_await")
-        || operator.contains('"')
-}
-
-/// `f(int a)` without spaces, or the whole head of a template.
-fn signature(head: &str) -> Option<String> {
-    let (name, parameters) = function(head)?;
-    let head = if head.contains("template") { head } else { "" };
-    Some([head, name, parameters].concat().split_whitespace().collect())
+fn after_source(questions: &str) -> String {
+    format!("\n#line 1 \"{PLACE}\"\n{questions}\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const HEADER: &str = "# 1 \"/usr/s.h\" 1 3\ntemplate <class T> concept range = requires(T t) { begin(t); };\n\
-        # 1 \"a.h\" 1\nstruct Later; struct Point { }; const Point* begin(Point p); inline int f() { return n<std::range>(Point{}); }\n";
-
     #[test]
-    fn finds_what_may_change_an_answer() {
-        let asked = Asked::new(HEADER, &["#define PRINTS(T) void operator<<(int, T)\n".to_owned()]);
-        let changes = |text: &str| asked.may_change(text);
-        for text in [
-            "struct Later : Point { };",
-            "namespace n { int operator==(Point, Point) { return 1; } }",
-            "const int* begin(const Point&);",
-            "template <> struct std::hash<Point> { };",
-            "template <> struct Later<Point> { };",
-            "bool operator<(const Point& a, Local b = {}) { } struct Local { };",
-            "struct Any { template <class T> Any(T); }; int begin(Any, Point);",
-            "#define OP(T) bool operator!(T)\nOP(Point) { }",
-            "template <class T> struct hash<T*> { };",
-            "template <> constexpr bool enabled<Point> = true;",
-            "PRINTS(Point) { }",
-            "using P = Point; bool operator==(P, P);",
-            "struct __attribute__((x(1))) n::Later final { };",
-            "namespace std { int begin(int); }",
-            "extern \"C++\" { using other::begin; }",
-        ] {
-            assert!(changes(text), "{text}");
-        }
-        for text in [
-            "int main() { struct Later* p; begin(1); a == b; const char* s = \"operator{\"; }",
-            "struct Mine { bool operator==(const Mine&) const; }; bool Mine::operator==(const Mine&) const { }",
-            "const int* Point::begin() { } int x = begin(1); struct Later* y;",
-            "#define MOVES(T) T& operator=(T&&) = default\nstruct Mine { MOVES(Mine); };",
-            "enum class Mode { A }; int begin(Point, Mode); const Point* begin(Point p) { }",
-            "Later::Later(Point p) : x(begin(p)) { } n::Point::operator bool() const { } using std::begin;",
-            "template <> struct Point<int> { };",
-            "template <class T> struct Mine; template <class T> struct Mine<T*> { };",
-            "using namespace begin; using X = Y; int operator==(Mine, Mine); int begin(int);",
-        ] {
-            assert!(!changes(text), "{text}");
-        }
+    fn reads_what_clang_dumps() {
+        let dump = "| |-VarTemplateSpecializationDecl 0x1 <h:1:1> col:5 used __wcc_asked 'const bool' constexpr\n\
+            | | |-TemplateArgument integral '3'\n| | |-TemplateArgument pack '<__wcc_t<n::P &>>'\n\
+            | | | |-TemplateArgument type '__wcc_t<n::P &>'\n\
+            | |-VarTemplateSpecializationDecl 0x2 <h:1:1> col:5 __wcc_yes 'const bool'\n\
+            | | |-TemplateArgument integral '3'\n| | |-TemplateArgument type '__wcc_t<P &>':'__wcc_t<n::P &>'\n\
+            | `-VarTemplateSpecializationDecl 0x2 <h:1:1> col:5 __wcc_asked 'const bool'\n\
+            |   |-TemplateArgument integral '4'\n";
+        let expected = [((3, vec!["__wcc_t<n::P &>".to_owned()]), true), ((4, vec![]), false)];
+        assert_eq!(read(dump), BTreeMap::from(expected));
     }
 
     #[test]
-    fn asks_only_if_the_project_uses_concepts() {
-        let asked = Asked::new(&HEADER.replace("n<std::range>", "int range = n"), &[]);
-        let operator = "int operator==(Point, Point);";
-        assert!(!asked.may_change(operator) && !asked.may_change("struct Later { }; int x = std::range<Later>;"));
-        assert!(asked.may_change(&format!("{operator} int x = std::range<Point>;")));
-        assert!(!asked.may_change(&format!("{operator} int range = 1;")));
-        assert!(asked.may_change(&format!("using namespace std; {operator} int x = range<Point>;")));
-        assert!(!Asked::new("struct Point;", &[]).may_change("requires; int operator==(Point, Point);"));
+    fn knows_types_of_the_project() {
+        for own in ["__wcc_t<n::P &>", "__wcc_t<std::vector<P>>", "__wcc_t<const P>", "__wcc_v<E::a>"] {
+            assert!(names_other_type(own), "{own}");
+        }
+        for other in
+            ["__wcc_t<const std::vector<unsigned int, std::allocator<int>> &>", "__wcc_v<3>", "__wcc_t<char *>"]
+        {
+            assert!(!names_other_type(other), "{other}");
+        }
     }
 }

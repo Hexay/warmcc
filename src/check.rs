@@ -1,6 +1,5 @@
 //! Precompiling a preamble and proving that using it changes nothing. See docs/design.md.
 
-use crate::answers::Asked;
 use crate::cache::{Entry, Header, Kind};
 use crate::friends;
 use crate::paths::{Paths, system_files};
@@ -57,6 +56,7 @@ impl Job {
             && self.names_can_be_kept(dir, &text)?
             && self.precompile(dir, preamble)?
             && self.behaves_the_same(dir, len)?
+            && self.answers_are_kept(dir, len, &text)?
             && self.sections_are_kept(dir, &text)?
             && self.marks_are_kept(dir, preamble, &text, &paths)?
             && self.fields_are_kept(dir, preamble, &text, &paths)?;
@@ -175,7 +175,6 @@ impl Job {
             }
         }
         marked.extend(sections);
-        Asked::new(preprocessed, &texts).save(dir)?;
         pragmas::add_users(&texts, &mut marked);
         texts.push(args::defined_macros(&self.compile.shared));
         emitted::save_naming_macros(dir, &texts)?;

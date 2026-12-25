@@ -5,7 +5,7 @@ mod common;
 
 use common::{assert_plain_and_same, project};
 
-const CHANGES_ANSWER: &str = "may change the answer of a concept";
+const CHANGES_ANSWER: &str = "changes the answer of a concept";
 
 /// Asks whether a `Point` can be printed, before anything could say yes.
 const PRINTABLE: &str = "struct Out { };

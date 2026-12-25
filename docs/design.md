@@ -62,9 +62,13 @@ that names the same one is compiled normally.
 that the headers may define, and a normal compile did not lack it, the result is discarded. With `-flto` this cannot be seen.
 
 **Concepts.** Clang remembers the first answer to a question such as "can a `Point` be printed?" for the rest of a file, but
-not in a precompiled header. So if a project's headers or the source use concepts, a source that could change an answer
-compiles normally: one that defines a class those headers only declare, adds an operator or a function that a concept calls
-for one of their types, or specialises a template. See `src/answers.rs`.
+not in a precompiled header. So warmcc has Clang list the questions that the headers ask and their answers. It does so by
+compiling a copy of the headers in which `concept C = E;` reads `concept C = asked<T> && (E) && yes<T>;`, and `requires`
+clauses likewise. If the headers alone change an answer, fewer of them are reused. On a warm compile, a second Clang asks
+the same questions again after the source, without compiling any function bodies. If an answer has changed, the source
+compiles normally. It is not asked again while only the bodies of plain functions change. In C++20 projects this
+makes background builds up to half longer. See `src/answers.rs` and
+`src/instrument.rs`.
 
 **Friends.** If a class befriends one instance of a template, as in `friend class Handle<int>`, Clang checks the other
 instances only where they are used, and forgets to with a precompiled header. A source that names such a template compiles
@@ -109,9 +113,10 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 
 ## Known gaps
 
-- **C++20 concepts can still give different code.** The check described above misses cases: a later header that completes a
-  class or declares an operator after an earlier header asked about it, and some declarations in a source. This only
-  concerns code where the answer to a concept changes within one file. Set `WARMCC_DISABLE=1` for such files.
+- Some concept questions are not asked again: those about lambdas and other types that have no name outside a function, and
+  `requires` clauses in the standard library that are not written as a concept.
+- Code that uses a private or protected member without permission can be accepted if a template does it and the source
+  reaches that template only through another name. A `requires` expression can then also say that it may.
 - With `-g`, a few declarations that nothing refers to are missing from the debug info, as with any Clang PCH.
   Functions and the types they use are all there; `tools/debug_info.py` compares two object files.
 - With `-g`, headers beside the source can be listed under another directory entry. Clang builds that record their

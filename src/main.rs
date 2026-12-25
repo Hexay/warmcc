@@ -14,6 +14,7 @@ mod fields;
 mod friends;
 mod history;
 mod inputs;
+mod instrument;
 mod messages;
 mod names;
 mod paths;
@@ -22,7 +23,9 @@ mod pragmas;
 mod preamble;
 mod questions;
 mod search;
+mod skeleton;
 mod symbols;
+mod templates;
 mod text;
 mod warm;
 

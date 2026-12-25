@@ -2,11 +2,14 @@
 //!
 //! Clang then checks what other instances may use only when they are instantiated, and a precompiled header forgets
 //! that. If the class is a template itself, this only matters where the befriended one uses it with fixed arguments:
-//! `Box<int>` and not `Box<T>`.
+//! `Box<int>` and not `Box<T>`. Uses that do not name the class, as through `auto`, are not noticed.
 
 use crate::declarations::{classes, closing, own_text, words};
 use crate::text::is_word;
 use std::collections::BTreeSet;
+
+const SYSTEM: [&str; 3] = ["/usr/include/", "/c++/", "/lib/clang/"];
+const NAMES_FRIEND: &str = "names a template that a class befriends";
 
 /// Where a word stands by itself.
 fn places<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
@@ -26,8 +29,8 @@ fn instance(friend: &str) -> Option<&str> {
     })
 }
 
-/// Names of the templates around each `friend`, or none if its class is not in a template.
-fn with_owners(text: &str) -> Vec<(&str, Vec<&str>)> {
+/// The template that each `friend` names, the class it stands in, and the templates around it.
+fn with_owners(text: &str) -> Vec<(&str, &str, Vec<&str>)> {
     let mut out = Vec::new();
     let mut friends = places(text, "friend").peekable();
     let (mut heads, mut start) = (Vec::new(), 0);
@@ -36,7 +39,9 @@ fn with_owners(text: &str) -> Vec<(&str, Vec<&str>)> {
             let end = text[at..].find([';', '{']).map_or(text.len(), |i| at + i);
             if let Some(name) = instance(&text[at + "friend".len()..end]) {
                 let templates = heads.iter().filter(|h: &&&str| places(h, "template").next().is_some());
-                out.push((name, templates.filter_map(|h| classes(h).last()).map(|(n, _)| n).collect()));
+                let templates = templates.filter_map(|h| classes(h).last()).map(|(n, _)| n).collect();
+                let owner = heads.last().and_then(|h| classes(h).last()).map_or("", |(n, _)| n);
+                out.push((name, owner, templates));
             }
         }
         match c {
@@ -77,27 +82,49 @@ pub fn befriended(preprocessed: &str) -> BTreeSet<String> {
         let typedefs = text.split("typedef").skip(1).filter_map(|t| t.split(';').next());
         using.chain(typedefs.filter(|t| fixed(t, owner)).filter_map(|t| words(t).last())).collect()
     };
-    let uses_fixed = |friend: &str, owner: &str| {
-        let aliases = aliases(owner);
+    // Whether the template, other than its full specialisations, contains something.
+    let contains = |friend: &str, wanted: &dyn Fn(&str) -> bool| {
         places(&text, friend).any(|at| {
             let rest = &text[at..];
             // `class A {`, `A<T>::f() {` or `f<T>() {`, but not `void f(A<int>) {`.
             let list = rest[friend.len()..].trim_start();
             let after = if list.starts_with('<') { &list[closing(list, '<', '>').unwrap_or(0)..] } else { list };
             let after = after.trim_start_matches('>').trim_start();
-            let is_class = classes(&text[text[..at].rfind([';', '{', '}']).unwrap_or(0)..at + friend.len()]).last();
-            if !after.starts_with("::") && !after.starts_with('(') && is_class.is_none_or(|(n, _)| n != friend) {
+            let head = &text[text[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1)..at + friend.len()];
+            let bare: String = head.split_whitespace().collect();
+            let is_class = classes(head).last();
+            if !after.starts_with("::") && !after.starts_with('(') && is_class.is_none_or(|(n, _)| n != friend)
+                || bare.starts_with("template<>")
+            {
                 return false;
             }
             let Some(open) = rest.find(['{', ';']).filter(|i| rest[*i..].starts_with('{')) else { return false };
             let end = closing(&rest[open..], '{', '}').map_or(rest.len(), |i| open + i);
-            fixed(&rest[..end], owner) || words(&rest[..end]).any(|w| aliases.contains(&w))
+            wanted(&rest[..end])
+        })
+    };
+    let matters = |(friend, owner, templates): &(&str, &str, Vec<&str>)| {
+        if templates.is_empty() {
+            return contains(friend, &|body| words(body).any(|w| w == *owner));
+        }
+        templates.iter().any(|t| {
+            let aliases = aliases(t);
+            contains(friend, &|body| fixed(body, t) || words(body).any(|w| aliases.contains(&w)))
         })
     };
     let pairs: BTreeSet<_> = with_owners(&text).into_iter().collect();
-    let matters =
-        |(friend, owners): &(&str, Vec<&str>)| owners.is_empty() || owners.iter().any(|o| uses_fixed(friend, o));
-    pairs.into_iter().filter(matters).map(|(friend, _)| friend.to_owned()).collect()
+    pairs.into_iter().filter(matters).map(|(friend, ..)| friend.to_owned()).collect()
+}
+
+/// Whether a header belongs to the compiler or the system.
+pub fn is_system(path: &str) -> bool {
+    SYSTEM.iter().any(|dir| path.contains(dir))
+}
+
+/// Fails if a text names one of the `befriended` templates.
+pub fn check_text(text: &str, befriended: &str) -> Result<(), &'static str> {
+    let uses = |name: &str| words(text).any(|w| w == name);
+    if befriended.lines().any(uses) { Err(NAMES_FRIEND) } else { Ok(()) }
 }
 
 #[cfg(test)]
@@ -111,8 +138,17 @@ mod tests {
     #[test]
     fn finds_befriended_instances() {
         let text = "class A { friend class Handle<int>; friend Base<A, B<int>>; friend int open<int>(const A&, int);\n\
-            template <class T> friend class Any; friend class std::vector<int>; friend std::vector<int> all(); };";
+            template <class T> friend class Any; friend class std::vector<int>; friend std::vector<int> all(); };\n\
+            template <class T> class Handle { int f(A& a); }; template <class T, class U> struct Base { A* a; };\n\
+            template <class T> int open(const A& a, T) { return a.x; }";
         assert_eq!(found(text), ["Base", "Handle", "open"]);
+    }
+
+    #[test]
+    fn a_full_specialisation_may_use_its_friend() {
+        let text = "class big { friend struct formatter<big>; }; template <class T> struct formatter { T t; };\n\
+            template <> struct formatter<big> { int f(big& b) { return b.x; } };";
+        assert!(found(text).is_empty());
     }
 
     #[test]
