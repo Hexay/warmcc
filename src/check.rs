@@ -2,12 +2,12 @@
 
 use crate::cache::{Entry, Header, Kind};
 use crate::friends;
-use crate::paths::{Paths, system_files};
+use crate::paths::Paths;
 use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::{is_word, normalised};
 use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{args, attributes, child, completes, deps, emitted, fields, pragmas, search};
+use crate::{args, attributes, child, completes, deps, emitted, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -58,11 +58,10 @@ impl Job {
             && self.names_can_be_kept(dir, &text)?
             && self.precompile(dir, preamble)?
             && self.behaves_the_same(dir, len)?
-            && self.consteval_is_kept(dir, preamble, &text)?
+            && self.syntax_is_kept(dir, preamble, &text, &paths)?
             && self.answers_are_kept(dir, len, &text)?
             && self.sections_are_kept(dir, &text)?
-            && self.marks_are_kept(dir, preamble, &text, &paths)?
-            && self.fields_are_kept(dir, preamble, &text, &paths)?;
+            && self.marks_are_kept(dir, preamble, &text, &paths)?;
         emitted::save(dir, &text)?;
         let plan = self.plan().filter(|p| !p.hides_flags(&self.compile.shared));
         // A file that came or went meanwhile may have been seen by some of these steps only.
@@ -206,35 +205,6 @@ impl Job {
         let out = c.args(self.in_place_of_source(&probe)).output()?;
         let said = String::from_utf8_lossy(&out.stderr);
         Ok(pushed.iter().all(|m| said.contains(&format!("could not pop '{m}'"))))
-    }
-
-    /// Lists the private fields that a source might leave unused in `fields`. False if clang already warns about one.
-    fn fields_are_kept(&self, dir: &Path, preamble: &[u8], preprocessed: &str, headers: &[String]) -> io::Result<bool> {
-        let mut wanted = args::warns_about_fields(self.compile.shared.iter());
-        for path in headers {
-            wanted = wanted || normalised(&fs::read(path)?).lines().any(args::turns_on_field_warnings);
-        }
-        let list = dir.join("fields");
-        if !wanted {
-            return fs::write(list, "").map(|()| true);
-        }
-        let probe = dir.join("probe.cc");
-        fs::write(&probe, preamble)?;
-        let mut c = self.clang();
-        c.args(self.forced_includes()).args(["-Wno-everything", "-Wunused-private-field", "-Wno-error"]);
-        c.args(["-fno-color-diagnostics", "-fsyntax-only", "-Xclang", "-ast-dump", "-x", "c++"]);
-        // Far too long to keep in memory.
-        let said = fs::File::create(dir.join("field-warnings"))?;
-        let mut dump = c.args(self.in_place_of_source(&probe)).stdout(Stdio::piped()).stderr(said).spawn()?;
-        let output =
-            io::BufReader::with_capacity(1 << 18, dump.stdout.take().ok_or_else(|| io::Error::other("no output"))?);
-        let at_risk = fields::at_risk(output, &system_files(preprocessed));
-        let finished = dump.wait()?;
-        if child::was_stopped(finished) {
-            return Err(io::Error::other("clang was stopped"));
-        }
-        fs::write(list, at_risk?)?;
-        Ok(finished.success() && !contains(&fs::read(dir.join("field-warnings"))?, "[-Wunused-private-field]"))
     }
 
     fn plan(&self) -> Option<Plan> {

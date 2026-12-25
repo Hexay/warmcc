@@ -20,8 +20,8 @@ const DUMP: &str = "\
 
 #[test]
 fn lists_fields_that_nothing_used_yet() {
-    assert_eq!(at_risk(DUMP.as_bytes(), &HashSet::new()).unwrap(), "unused\tA::f\n");
-    assert_eq!(at_risk(DUMP.as_bytes(), &["h.h".to_owned()].into()).unwrap(), "");
+    assert_eq!(at_risk(DUMP.as_bytes(), &HashSet::new(), |_| {}).unwrap(), "unused\tA::f\n");
+    assert_eq!(at_risk(DUMP.as_bytes(), &["h.h".to_owned()].into(), |_| {}).unwrap(), "");
 }
 
 #[test]
@@ -35,8 +35,8 @@ fn a_friend_class_must_be_complete_too() {
 `-CXXRecordDecl 0x4 <line:10:1, line:11:1> line:10:7 class Out definition
   `-CXXMethodDecl 0x5 <line:12:3, col:9> col:7 put 'void ()'
 ";
-    assert_eq!(at_risk(friend.as_bytes(), &HashSet::new()).unwrap(), "x\t+Out\n");
-    assert_eq!(at_risk(format!("{friend}{out}").as_bytes(), &HashSet::new()).unwrap(), "x\tOut::put\n");
+    assert_eq!(at_risk(friend.as_bytes(), &HashSet::new(), |_| {}).unwrap(), "x\t+Out\n");
+    assert_eq!(at_risk(format!("{friend}{out}").as_bytes(), &HashSet::new(), |_| {}).unwrap(), "x\tOut::put\n");
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn a_nested_class_and_a_template_are_parts_too() {
     let part = |member: &str, later: &str| {
         let class = "|-CXXRecordDecl 0x1 <h.h:1:1, line:9:1> line:1:7 class A definition\n\
             | |-FieldDecl 0x3 <line:4:3, col:7> col:7 x 'int'\n";
-        at_risk(format!("{class}{member}{later}").as_bytes(), &HashSet::new()).unwrap()
+        at_risk(format!("{class}{member}{later}").as_bytes(), &HashSet::new(), |_| {}).unwrap()
     };
     let nested = "| `-CXXRecordDecl 0x2 <col:3, col:9> col:7 struct Impl\n";
     assert_eq!(part(nested, ""), "x\t+Impl\n");

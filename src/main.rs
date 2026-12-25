@@ -30,6 +30,7 @@ mod questions;
 mod search;
 mod skeleton;
 mod symbols;
+mod syntax;
 mod templates;
 mod text;
 mod warm;

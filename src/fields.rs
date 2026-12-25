@@ -62,10 +62,16 @@ struct Tree {
     in_field: Option<usize>,
 }
 
-/// One line for each field at risk: its name, and the functions its class still lacks, such as `A::f`. Takes clang's `-ast-dump`.
-pub fn at_risk(mut dump: impl BufRead, system_files: &HashSet<String>) -> io::Result<String> {
+/// One line for each field at risk: its name, and the functions its class still lacks, such as `A::f`. Takes the lines
+/// of clang's `-ast-dump`, and shows them to `see` too.
+pub fn at_risk(
+    mut dump: impl BufRead,
+    system_files: &HashSet<String>,
+    mut see: impl FnMut(&[u8]),
+) -> io::Result<String> {
     let (mut tree, mut line) = (Tree::default(), Vec::new());
     while dump.read_until(b'\n', &mut line)? > 0 {
+        see(&line);
         tree.read(line.trim_ascii_end(), system_files);
         line.clear();
     }
