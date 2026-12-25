@@ -36,8 +36,9 @@ pub fn symbols(object: &[u8]) -> Option<Vec<Symbol<'_>>> {
     if !VERSIONS.contains(&field(0)?) {
         return None;
     }
-    let symbols = part(table, field(7)?, field(8)?.checked_mul(SYMBOL)?)?.chunks_exact(SYMBOL);
+    let symbols = part(table, field(7)?, field(8)?.checked_mul(SYMBOL)?)?.as_chunks::<SYMBOL>().0;
     symbols
+        .iter()
         .map(|s| {
             let name = part(strings, number(s, 0, 4)?, number(s, 4, 4)?)?;
             Some(Symbol { name, is_undefined: number(s, 20, 4)? & IS_UNDEFINED != 0 })
