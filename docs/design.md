@@ -72,7 +72,7 @@ not in a precompiled header. So warmcc has Clang list the questions that the hea
 compiling a copy of the headers in which `concept C = E;` reads `concept C = asked<T> && (E) && yes<T>;`, and `requires`
 clauses likewise. Headers with a question that cannot be asked again are not reused, and if they change an answer
 themselves, fewer of them are. Headers that declare a
-`constexpr` or `auto` friend for a template to define later are refused, since any function body could then change an answer. On a warm compile, a second Clang asks the same questions again after the source, without
+`constexpr` or `auto` friend that only a template can define are refused, since any function body could then change an answer. On a warm compile, a second Clang asks the same questions again after the source, without
 reading function bodies if it is Clang 20 or later. If an answer has changed, the source compiles normally. It is not
 asked again while only the bodies of plain functions change. In C++20 projects this can double the time
 of background builds; headers that take more than a minute to check are refused. See `src/answers.rs`, `src/question.rs` and `src/instrument.rs`.
