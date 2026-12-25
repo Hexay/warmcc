@@ -5,9 +5,10 @@
 //! the missing functions and does not use such a field (see `completes`), it must be compiled normally.
 
 use crate::copies::Copies;
-use crate::declared::{Names, namespace_name, operator_in};
+use crate::declared::{Names, operator_in};
 use crate::missing::{Definitions, Friend, Parts};
 use crate::risks::{class_of, is_function, last_name};
+use crate::scopes::Scopes;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead};
 
@@ -23,6 +24,7 @@ struct Class {
     path: String,
     depth: usize,
     private: bool,
+    is_inside: bool,
     is_copied: bool,
     fields: Vec<Field>,
     parts: Parts,
@@ -47,8 +49,7 @@ struct Tree {
     classes: HashMap<String, (u32, u32)>,
     last_runs_code: bool,
     last_class: String,
-    /// With their depth.
-    namespaces: Vec<(usize, String)>,
+    scopes: Scopes,
     names: Names,
     /// Classes that may be declared again after their definition.
     redeclared: HashSet<String>,
@@ -124,7 +125,7 @@ impl Tree {
             self.definitions.define(&first);
         }
         if kind == "NamespaceDecl" {
-            self.namespaces.push((depth, namespace_name(&words).to_owned()));
+            self.scopes.open_namespace(depth, &words);
             return;
         }
         self.names.read(kind, &words);
@@ -138,7 +139,8 @@ impl Tree {
             && !words.contains(&"implicit")
             && let Some(name) = name_at.and_then(|i| words.get(i + 1))
         {
-            self.definitions.declare_class(&first, self.full_name(name));
+            let around = self.open.last().map(|c| &*c.parts.full_name);
+            self.definitions.declare_class(&first, self.scopes.name_class(&words, name, around));
         }
         if self.skipping.is_some() {
             self.template(kind, depth, node);
@@ -156,21 +158,18 @@ impl Tree {
         }
         if defines {
             let private = name_at.is_some_and(|i| words[i] == "class") && !system_files.contains(&self.file);
+            let around = self.open.last().map(|c| &*c.parts.full_name);
+            let full_name = self.scopes.name_class(&words, &self.last_class, around);
             // Clang names what is in a specialization `A<int>::x`.
-            let is_special = kind == "ClassTemplateSpecializationDecl";
-            let last = format!("{}{}", self.last_class, if is_special { "<" } else { "" });
-            let own = || self.namespaces.iter().map(|(_, n)| n).chain([&last]).cloned().collect::<Vec<_>>();
-            let path = self.open.first().map_or_else(|| own().join("::"), |outer| outer.path.clone());
-            let parts = Parts { full_name: self.full_name(&self.last_class), address: first, ..Default::default() };
-            self.open.push(Class { name: self.last_class.clone(), path, depth, private, parts, ..Default::default() });
+            let special = if kind == "ClassTemplateSpecializationDecl" { "<" } else { "" };
+            let path = self.open.first().map_or_else(|| format!("{full_name}{special}"), |outer| outer.path.clone());
+            let is_inside = !self.open.is_empty() || self.scopes.is_in_class(&words);
+            let parts = Parts { full_name, address: first, ..Default::default() };
+            let name = self.last_class.clone();
+            self.open.push(Class { name, path, depth, private, is_inside, parts, ..Default::default() });
             return;
         }
         self.member(kind, depth, node, &words, first, system_files);
-    }
-
-    fn full_name(&self, class: &str) -> String {
-        let around = self.namespaces.iter().map(|(_, n)| &**n).chain(self.open.iter().map(|c| &*c.name));
-        around.chain([class]).collect::<Vec<_>>().join("::")
     }
 
     /// Looks for the body of a function template, two levels below it.
@@ -223,7 +222,7 @@ impl Tree {
             "FriendDecl" if last_name(quoted).is_some() => {
                 // With its full name last, as in `'class B':'n::B'`.
                 let full = node.rsplit('\'').nth(1).unwrap_or_default();
-                class.parts.friends.push(Friend::Class(full.to_owned()));
+                class.parts.friends.push(Friend::Class(self.scopes.name_type(full)));
             }
             "FieldDecl" if class.private => {
                 let Some(name) = name else { return };
@@ -248,7 +247,7 @@ impl Tree {
     fn close(&mut self, depth: usize) {
         self.skipping = self.skipping.filter(|at| depth > *at);
         self.in_field = self.in_field.filter(|at| depth > *at);
-        while self.namespaces.pop_if(|(at, _)| depth <= *at).is_some() {}
+        self.scopes.close(depth);
         while let Some(class) = self.open.pop_if(|c| depth <= c.depth) {
             // A class is only complete once those inside it are.
             if let Some(outer) = self.open.last_mut() {
@@ -280,8 +279,8 @@ impl Tree {
             if missing.is_empty() {
                 continue; // Clang has already warned.
             }
-            let is_inside = class.path.rsplit("::").next() != Some(&*class.name);
-            let hidden = is_inside || class.is_copied || self.redeclared.contains(&class.name);
+            let is_special = class.path.ends_with('<');
+            let hidden = class.is_inside || is_special || class.is_copied || self.redeclared.contains(&class.name);
             let hidden = if hidden { "hidden" } else { "shown" };
             let rest = format!("{}\t{}\t{}\t{hidden}", missing.join(" "), class.path, class.name);
             let unused = |f: &&Field| !f.referenced || (class.is_copied && !self.copies.is_used(&f.address));

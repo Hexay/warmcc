@@ -40,6 +40,9 @@ impl Project {
 
     pub fn command(&self, launcher: Option<&str>, object: &str) -> Output {
         let mut argv: Vec<&str> = launcher.into_iter().chain(["clang++"]).collect();
+        // For example to test with another standard library.
+        let extra = std::env::var("WARMCC_TEST_FLAGS").unwrap_or_default();
+        argv.extend(extra.split_whitespace());
         argv.extend(&self.flags);
         argv.extend(self.deps);
         let depfile = format!("{object}.d");

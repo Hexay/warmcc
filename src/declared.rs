@@ -33,23 +33,3 @@ pub fn operator_in(before_type: &str) -> Option<String> {
         .filter(|(_, rest)| !rest.starts_with(is_word))
         .map(|(_, rest)| operator_name(rest))
 }
-
-/// Empty for a namespace without a name. The line can go on after the name, as in `b nested`.
-pub fn namespace_name<'a>(words: &[&'a str]) -> &'a str {
-    let name = words.iter().rfind(|w| !matches!(**w, "inline" | "nested"));
-    name.filter(|n| n.starts_with(is_word) && !n.contains(':')).copied().unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_the_name_of_a_namespace() {
-        let name = |line: &'static str| namespace_name(&line.split(' ').collect::<Vec<_>>());
-        assert_eq!(name("NamespaceDecl 0x1 <h.h:1:1, col:9> col:7 b nested"), "b");
-        assert_eq!(name("NamespaceDecl 0x1 <h.h:1:1, col:9> col:7 v1 inline"), "v1");
-        assert_eq!(name("NamespaceDecl 0x1 <h.h:1:1, col:9> col:7"), "");
-        assert_eq!(name("NamespaceDecl 0x1 <h.h:1:1, col:9> col:7 inline"), "");
-    }
-}

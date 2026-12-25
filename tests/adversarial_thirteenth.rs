@@ -82,6 +82,18 @@ fn a_friend_class_is_the_right_one_of_several() {
 }
 
 #[test]
+fn a_friend_class_can_be_in_an_inline_namespace() {
+    let header = "namespace lib { inline namespace v1 { template <class T> struct hash; template <> struct hash<int> {}; } }\n\
+        class Key; template <> struct lib::hash<Key> { int operator()(const Key& k) const; };\n\
+        class Key { public: explicit Key(int v) : x_(v), y_(v) {} private: FRIEND; int x_; int y_; };\n";
+    for (i, friend) in ["friend struct lib::hash<Key>", "friend struct lib::v1::hash<Key>"].into_iter().enumerate() {
+        let p = project(&format!("inline{i}"), FLAGS, &header.replace("FRIEND", friend));
+        p.warm_up();
+        assert_unused(&p, "int lib::hash<Key>::operator()(const Key& k) const { return k.x_; }");
+    }
+}
+
+#[test]
 fn functions_that_are_declared_often_or_written_oddly_count() {
     let header = "#define API(type) type\nclass A { public: explicit A(int v) : x_(v), y_(v) {} friend int len(const A&); friend int show(const A&);\n\
         private: int x_; int y_; };\nint len(const A&); int show(const A&);\ninline int len(const A& a) { return a.x_; }\n";

@@ -32,6 +32,7 @@ mod preamble;
 mod question;
 mod questions;
 mod risks;
+mod scopes;
 mod search;
 mod skeleton;
 mod symbols;

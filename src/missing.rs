@@ -1,6 +1,5 @@
 //! What a class in clang's `-ast-dump` still lacks before clang can tell whether its private fields are used.
 
-use crate::risks::full_name;
 use std::collections::{HashMap, HashSet};
 
 /// Stands for something that a source may bring in a way that is not known here.
@@ -45,7 +44,7 @@ pub type Part = (String, String);
 
 pub enum Friend {
     Function(Part),
-    /// As clang writes its type.
+    /// With its full name, if clang tells.
     Class(String),
 }
 
@@ -89,7 +88,7 @@ fn missing_for(friend: &Friend, class: &str, all: &[&Parts], definitions: &Defin
         Friend::Function((address, name)) => {
             return if definitions.defined.contains(address) { Vec::new() } else { vec![name.clone()] };
         }
-        Friend::Class(name) => look_up(&full_name(name), class, all, definitions),
+        Friend::Class(name) => look_up(name, class, all, definitions),
     };
     // More than one can have the name, such as specializations. Only what all of them lack is sure to be needed.
     let undefined = definitions.classes.iter().filter(|(a, n)| *n == name && !definitions.defined.contains(a));
