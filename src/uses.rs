@@ -1,6 +1,6 @@
 //! What the text of a source surely uses and defines, without parsing it.
 
-use crate::declarations::classes;
+use crate::declarations::{classes, words};
 use crate::questions::directive;
 use crate::text::{first_word, is_word, token};
 use std::collections::HashSet;
@@ -43,21 +43,26 @@ fn placed_words(text: &str) -> impl Iterator<Item = (&str, &str, &str)> {
     })
 }
 
-/// Names of fields that are used beyond doubt. They must look like one, as `size` can be so much else.
+/// Other names, such as `size`, can be too much else.
+pub fn looks_like_field(name: &str) -> bool {
+    name.ends_with('_') || name.starts_with('_') || name.starts_with("m_")
+}
+
+/// Names of fields that are used beyond doubt.
 pub fn surely_used<'a>(text: &'a str, macros: &HashSet<&str>) -> HashSet<&'a str> {
-    let looks_like_field = |w: &str| w.ends_with('_') || w.starts_with('_') || w.starts_with("m_");
     let certain = certain(text, macros);
-    let (mut used, mut declared) = (HashSet::new(), HashSet::new());
+    let mut used = HashSet::new();
     for (before, word, after) in placed_words(&certain).filter(|(_, w, _)| looks_like_field(w)) {
         // Setting a field in a constructor's list is no use of it.
         let is_set = before.ends_with([',', ':']) && after.starts_with(['(', '{']);
         let of_other = before.ends_with(['.', ':']) || (before.ends_with("->") && !before.ends_with("this->"));
-        if !is_set && !of_other {
+        if !is_set && !of_other && !macros.contains(word) {
             used.insert(word);
         }
     }
-    for (before, word, after) in placed_words(text).filter(|(_, w, _)| looks_like_field(w)) {
-        if may_be_declared(before, after) {
+    let mut declared = HashSet::new();
+    for (before, word, after) in placed_words(text).filter(|(_, w, _)| used.contains(w)) {
+        if !declared.contains(word) && may_be_declared(before, after, macros) {
             declared.insert(word);
         }
     }
@@ -65,29 +70,104 @@ pub fn surely_used<'a>(text: &'a str, macros: &HashSet<&str>) -> HashSet<&'a str
 }
 
 /// Whether a name stands where one could be declared, as in `int x,` or `const T& x)`. Too often is fine.
-fn may_be_declared(before: &str, after: &str) -> bool {
-    const NOT_TYPES: &str = " return co_return co_yield co_await throw delete case else do sizeof not and or xor goto ";
-    let last = before.rsplit(|c| !is_word(c)).next().unwrap_or_default();
-    let ends = after.starts_with([',', ')', ';', '{', '[', '(', '=', ':', ']']) && !after.starts_with("==");
-    let follows_type = before.ends_with(['&', '*']) || (before.ends_with('>') && !before.ends_with("->"));
-    let follows_word = !last.is_empty() && !NOT_TYPES.contains(&format!(" {last} "));
-    ends && (follows_type || follows_word)
+fn may_be_declared(before: &str, after: &str, macros: &HashSet<&str>) -> bool {
+    if !after.starts_with([',', ')', ';', '{', '}', '[', '(', '=', ':', ']']) || after.starts_with("==") {
+        return false;
+    }
+    let last = last_word(before);
+    let outer = || before[..before.len() - 1].trim_end();
+    match before.chars().next_back() {
+        Some('&' | '*') => true,
+        Some('>') => !before.ends_with("->"),
+        Some(':') => before.ends_with("::"),
+        Some(',') => !is_in_constructor_list(before) && !is_argument(before, macros),
+        Some('{') => words(outer().rsplit([';', '{', '}']).next().unwrap_or_default()).any(|w| w == "enum"),
+        // A capture or a structured binding, but not an index.
+        Some('[') => !after.starts_with(']') || outer().ends_with('&') || last_word(outer()) == "auto",
+        _ => !last.is_empty() && !is_no_type(last),
+    }
+}
+
+fn last_word(text: &str) -> &str {
+    text.rsplit(|c| !is_word(c)).next().unwrap_or_default()
+}
+
+/// The text before the bracket that is still open at the end, and that bracket. `None` if a string is in the way.
+fn open_bracket(text: &str) -> Option<(&str, char)> {
+    let mut depth = 0;
+    for (at, c) in text.char_indices().rev() {
+        match c {
+            '"' | '\'' => return None,
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' if depth == 0 => return Some((text[..at].trim_end(), c)),
+            '(' | '[' | '{' => depth -= 1,
+            ';' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether what follows `f(a,` is passed to a function.
+fn is_argument(before: &str, macros: &HashSet<&str>) -> bool {
+    let Some((outer, '(')) = open_bracket(before) else { return false };
+    let callee = last_word(outer);
+    let is_statement = matches!(callee, "" | "for" | "if" | "while" | "switch");
+    !is_statement && !callee.contains("offsetof") && !macros.contains(callee)
+}
+
+/// Whether what follows `: a(1), b{2},` is the next field that a constructor sets.
+fn is_in_constructor_list(before: &str) -> bool {
+    let mut rest = before;
+    while let Some(set) = rest.strip_suffix(',').map(str::trim_end).filter(|set| set.ends_with([')', '}'])) {
+        let Some((name, _)) = open_bracket(&set[..set.len() - 1]) else { return false };
+        rest = name.trim_end_matches(is_word).trim_end();
+        if rest.ends_with(':') {
+            return !rest.ends_with("::");
+        }
+    }
+    false
+}
+
+/// `operator<<` from what follows `operator`. Without the rest if that is a word, as in `operator bool`.
+pub fn operator_name(after: &str) -> String {
+    let after = after.trim_start();
+    let symbols = after.len() - after.trim_start_matches(|c| "+-*/%^&|~!=<>,[]".contains(c)).len();
+    let symbols = if after.starts_with('(') { "()" } else { &after[..symbols] };
+    format!("operator{symbols}")
 }
 
 /// What the text defines: members such as `A::f`, `+A` for a class `A`, and other functions by their name.
 pub fn defined(text: &str) -> HashSet<String> {
     let mut found: HashSet<_> = classes(text).map(|(name, _)| format!("+{name}")).collect();
     for (before, word, after) in placed_words(text) {
-        let scope = before.strip_suffix('~').map_or(before, str::trim_end).strip_suffix("::");
-        if let Some(scope) = scope {
-            found.insert(format!("{}::{word}", class_before(scope)));
-        } else if (after.starts_with('(') || word == "operator")
-            && before.ends_with(|c| is_word(c) || "&*>".contains(c))
-        {
-            found.insert(word.to_owned());
+        let name = if word == "operator" { operator_name(after) } else { word.to_owned() };
+        let mut start = before.strip_suffix('~').map_or(before, str::trim_end);
+        if let Some(scope) = start.strip_suffix("::") {
+            found.insert(format!("{}::{name}", class_before(scope)));
+        }
+        // A namespace looks the same as a class.
+        while let Some(scope) = start.strip_suffix("::") {
+            // As in `void ::n::f()`.
+            let is_global = scope.ends_with(char::is_whitespace);
+            let class = if is_global { "" } else { class_before(scope) };
+            let end = if class.is_empty() { scope.len() } else { class.as_ptr() as usize - scope.as_ptr() as usize };
+            start = scope[..end].trim_end();
+            if class.is_empty() {
+                break;
+            }
+        }
+        let has_type = start.ends_with(['&', '*', '>']) || (start.ends_with(is_word) && !is_no_type(last_word(start)));
+        if has_type && (after.starts_with(['(', '<']) || word == "operator") {
+            found.insert(name);
         }
     }
     found
+}
+
+fn is_no_type(word: &str) -> bool {
+    const WORDS: &str = " return co_return co_yield co_await throw delete case else do sizeof not and or xor goto ";
+    WORDS.contains(&format!(" {word} "))
 }
 
 /// `A` at the end of `ns::A` or `A<int>`.
@@ -118,8 +198,13 @@ mod tests {
         assert!(has("A::A() : x(1) {} int A :: f() { return 2; }", "A::f") && has("A::~A() {}", "A::A"));
         assert!(has("template <> n::A<B<int>> ::A() {}", "A::A"));
         assert!(has("struct alignas(8) A::Impl final { int y; };", "+Impl") && has("class [[x]] Out {};", "+Out"));
-        assert!(has("S& operator<<(S& s, A) {}", "operator") && !has("A& A::operator=(A) {}", "operator"));
-        assert!(has("void swap(A& a, A& b) {}", "swap") && !has("{ std::swap(a, b); swap(a, b); }", "swap"));
+        assert!(has("S& operator<<(S& s, A) {}", "operator<<") && has("S& n::operator << (S& s, A) {}", "operator<<"));
+        assert!(!has("S operator+(S a, S b) {}", "operator<<") && has("int A::operator()(int) {}", "A::operator()"));
+        assert!(has("A::operator bool() {}", "A::operator") && has("A<B> ::n::m::get(A) {}", "get"));
+        assert!(has("void n::reset(A& a) {}", "reset") && has("template <> int peek<A>(A) {}", "peek"));
+        assert!(
+            has("void swap(A& a, A& b) {}", "swap") && !has("{ std::swap(a, b); return std::swap(a, b); }", "swap")
+        );
         assert!(!has("int g(A& a) { A b; return a.f(); }", "A::f") && !has("Out* o;", "+Out"));
     }
 
@@ -138,6 +223,16 @@ mod tests {
             "A::A(int x_) : x_(x_), y(x_) {}",
             "g(o.x_ + p->x_ + B::x_);",
             "g(x_); for (auto& x_ : list) {}",
+            "g(x_); struct B { int w_, x_; };",
+            "g(x_); int a_(1), x_(2);",
+            "g(x_); for (int i = 0, x_ = 2;;) {}",
+            "g(x_); int B::x_ = 0;",
+            "g(x_); enum { x_ };",
+            "g(x_); enum E { w_, x_ };",
+            "g(x_); auto [x_] = p;",
+            "g(x_); auto f = [x_ = v] {};",
+            "g(x_); offsetof(A, x_);",
+            "g(x_); assert(int a, x_);",
         ] {
             assert!(!used(body), "{body}");
         }
@@ -145,8 +240,11 @@ mod tests {
             "g(x_);",
             "assert(1); x_ = 2;",
             "#ifdef A\n#if B\n#endif\n#endif\ng(x_);",
-            "g(\"(\", x_);",
+            "g(\"(\"); g(x_);",
             "return this->x_;",
+            "f(y_, x_);",
+            "A::A(int v) : w_(f(v, 1)), x_{v} { g(w_, x_); }",
+            "{ x_ = a[x_]; }",
         ] {
             assert!(used(body), "{body}");
         }

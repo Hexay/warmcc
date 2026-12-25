@@ -22,7 +22,7 @@ impl Copies {
         self.function = self.function.filter(|at| depth > *at);
         match kind {
             b"CXXConstructorDecl" | b"CXXMethodDecl" if self.function.is_none() => {
-                let own = [&b" implicit "[..], b" default "].iter().any(|word| contains(line, word));
+                let own = line.split(|b| *b == b' ').any(|word| matches!(word, b"implicit" | b"default"));
                 self.function = (own && line.contains(&b'&')).then_some(depth);
             }
             b"CompoundStmt" => return self.function.is_some_and(|at| depth == at + 1),

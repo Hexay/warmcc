@@ -17,7 +17,7 @@ use std::{fs, io};
 const MACROS: &str = "macros";
 
 /// Each class that is hard to print takes a clang of its own.
-const MOST_CLANGS: usize = 2;
+const MOST_CLANGS: usize = 4;
 
 /// Clangs that print the classes of some fields.
 pub struct Asked {
@@ -118,7 +118,8 @@ impl Job {
         let mut c = self.clang();
         c.args(warm_flags(dir, len)?).args(["-w", "-fsyntax-only", "-fno-color-diagnostics", "-x", "c++"]);
         if let Some(class) = class {
-            c.args(["-Xclang", "-ast-dump", "-Xclang", &format!("-ast-dump-filter={class}::")]);
+            let members = if class.ends_with('<') { class.to_owned() } else { format!("{class}::") };
+            c.args(["-Xclang", "-ast-dump", "-Xclang", &format!("-ast-dump-filter={members}")]);
         }
         c.args(self.in_place_of_source(&source));
         c.stdout(fs::File::create(&printed[0])?).stderr(fs::File::create(&printed[1])?);

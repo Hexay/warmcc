@@ -5,14 +5,15 @@
 //! the missing functions and does not use such a field (see `completes`), it must be compiled normally.
 
 use crate::copies::Copies;
+use crate::declared::{Names, namespace_name, operator_in};
 use crate::risks::{is_function, last_name};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead};
 
 const KINDS: &str = "AccessSpecDecl CXXConstructorDecl CXXConversionDecl CXXDestructorDecl CXXMethodDecl CXXRecordDecl \
     CXXTryStmt ClassTemplateDecl ClassTemplatePartialSpecializationDecl ClassTemplateSpecializationDecl \
-    CompoundStmt DefaultConstructor Destructor FieldDecl FriendDecl FunctionDecl FunctionTemplateDecl \
-    NamespaceDecl UnusedAttr";
+    CompoundStmt DefaultConstructor Destructor EnumConstantDecl FieldDecl FriendDecl FunctionDecl FunctionTemplateDecl \
+    NamespaceDecl VarDecl UnusedAttr";
 
 #[derive(Default)]
 struct Class {
@@ -51,8 +52,7 @@ struct Tree {
     last_class: String,
     /// With their depth.
     namespaces: Vec<(usize, String)>,
-    /// How many classes have a field of a name.
-    field_names: HashMap<String, u32>,
+    names: Names,
     /// Classes that may be declared again after their definition.
     redeclared: HashSet<String>,
     file: String,
@@ -129,11 +129,10 @@ impl Tree {
             self.defined.extend(addresses());
         }
         if kind == "NamespaceDecl" {
-            let name = words.last().filter(|n| n.starts_with(crate::text::is_word) && !n.contains(':'));
-            let name = name.filter(|n| !matches!(**n, "inline" | "nested")).unwrap_or(&"");
-            self.namespaces.push((depth, (*name).to_owned()));
+            self.namespaces.push((depth, namespace_name(&words).to_owned()));
             return;
         }
+        self.names.read(kind, &words);
         if kind == "FriendDecl" {
             self.redeclared.extend(node.split('\'').nth(1).and_then(last_name));
         } else if is_class && !defines && words.contains(&"prev") {
@@ -148,14 +147,17 @@ impl Tree {
             self.function = (kind == "FunctionTemplateDecl").then(|| (depth, addresses().collect()));
             let class = self.open.last_mut().filter(|c| self.function.is_some() && depth == c.depth + 1);
             if let Some(class) = class.filter(|_| !words.contains(&"implicit")) {
-                let name = if before_type.contains(" operator") { "operator" } else { words.last().unwrap_or(&"") };
+                let name = operator_in(before_type).unwrap_or_else(|| words[words.len() - 1].to_owned());
                 class.missing.push((words[1].to_owned(), format!("{}::{name}", class.name)));
             }
             return;
         }
         if defines {
             let private = name_at.is_some_and(|i| words[i] == "class") && !system_files.contains(&self.file);
-            let own = || self.namespaces.iter().map(|(_, n)| n).chain([&self.last_class]).cloned().collect::<Vec<_>>();
+            // Clang names what is in a specialization `A<int>::x`.
+            let is_special = kind == "ClassTemplateSpecializationDecl";
+            let last = format!("{}{}", self.last_class, if is_special { "<" } else { "" });
+            let own = || self.namespaces.iter().map(|(_, n)| n).chain([&last]).cloned().collect::<Vec<_>>();
             let path = self.open.first().map_or_else(|| own().join("::"), |outer| outer.path.clone());
             self.open.push(Class { name: self.last_class.clone(), path, depth, private, ..Default::default() });
             return;
@@ -174,9 +176,8 @@ impl Tree {
     }
 
     fn member(&mut self, kind: &str, depth: usize, node: &str, words: &[&str], system_files: &HashSet<String>) {
-        let operator = words.iter().any(|w| w.starts_with("operator"));
         let name = words.last().filter(|n| !n.contains([':', '<', '>'])).map(|n| (*n).to_owned());
-        let name = if operator { Some("operator".to_owned()) } else { name };
+        let name = operator_in(node.split(" '").next().unwrap_or(node)).or(name);
         let function = is_function(kind);
         if function {
             let before = |word: &str| words.iter().position(|w| *w == word).and_then(|i| words.get(i + 1));
@@ -194,14 +195,11 @@ impl Tree {
         if inside_field && kind == "UnusedAttr" {
             class.fields.last_mut().into_iter().for_each(|f| f.exempt = true);
         }
-        if kind == "FunctionDecl" && depth == class.depth + 2 {
+        if function && kind != "CXXConversionDecl" && depth == class.depth + 2 {
             class.friends.extend(name.clone().map(|n| (words[1].to_owned(), n)));
         }
         if depth != class.depth + 1 || words.contains(&"implicit") {
             return;
-        }
-        if let (Some(name), "FieldDecl") = (&name, kind) {
-            *self.field_names.entry(name.clone()).or_default() += 1;
         }
         let quoted = node.split('\'').nth(1).unwrap_or_default();
         match kind {
@@ -288,7 +286,7 @@ impl Tree {
             let unused = |f: &&Field| !f.referenced || (class.is_copied && !self.copies.is_used(&f.address));
             let exempt = |f: &&Field| f.exempt || f.class.as_ref().is_some_and(runs_code);
             for f in class.fields.iter().filter(unused).filter(|f| !exempt(f)) {
-                let shared = if self.field_names.get(&f.name).is_some_and(|n| *n > 1) { "shared" } else { "own" };
+                let shared = if self.names.is_shared(&f.name) { "shared" } else { "own" };
                 out.insert(format!("{}\t{rest}\t{shared}\n", f.name));
             }
         }

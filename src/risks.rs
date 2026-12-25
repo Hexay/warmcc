@@ -31,7 +31,7 @@ pub fn used_in(printed: &str) -> HashMap<(String, String), bool> {
     let mut around = None;
     for line in printed.lines() {
         if let Some(member) = line.strip_prefix("Dumping ") {
-            around = member.rsplit("::").nth(1);
+            around = class_around(member);
         }
         let Some(start) = line.find(|c: char| c.is_ascii_alphabetic()) else { continue };
         let words: Vec<_> = line[start..].split(" '").next().unwrap_or_default().split(' ').collect();
@@ -56,6 +56,20 @@ pub fn used_in(printed: &str) -> HashMap<(String, String), bool> {
         *out.entry((class, name)).or_insert(true) &= is_used;
     }
     out
+}
+
+/// `A` in `n::A<n::B>::x:`.
+fn class_around(member: &str) -> Option<&str> {
+    let (mut depth, mut start, mut class) = (0, 0, None);
+    for (at, c) in member.char_indices() {
+        let is_operator = member[start..].trim_start_matches('~').starts_with("operator");
+        depth += i32::from(c == '<' && !is_operator) - i32::from(c == '>' && !is_operator);
+        if depth == 0 && member[at..].starts_with("::") {
+            class = Some(member[start..at].split('<').next().unwrap_or_default());
+            start = at + 2;
+        }
+    }
+    class
 }
 
 /// `T` in `const ns::T<int>[2]`, or nothing for a pointer or reference.
@@ -89,6 +103,14 @@ CXXRecordDecl 0x1 <h.h:1:1, col:9> col:43 imported <undeserialized declarations>
             [of("A", "x"), of("B", "x"), of("A", "y"), of("A", "z")],
             [Some(true), Some(false), Some(false), None]
         );
+    }
+
+    #[test]
+    fn finds_the_class_of_a_member() {
+        assert_eq!(class_around("n::A<n::B, 2>::x:"), Some("A"));
+        assert_eq!(class_around("n::A::operator<<:"), Some("A"));
+        assert_eq!(class_around("n::A::B::~B:"), Some("B"));
+        assert_eq!(class_around("x:"), None);
     }
 
     #[test]

@@ -11,6 +11,7 @@ mod clauses;
 mod completes;
 mod copies;
 mod declarations;
+mod declared;
 mod deps;
 mod emitted;
 mod fields;

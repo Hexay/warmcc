@@ -59,8 +59,11 @@ pub fn are_defined_later(preprocessed: &str) -> bool {
     let friends = places(&text, "friend").filter_map(|at| {
         let start = at + "friend".len();
         let friend = &text[start..start + text[start..].find([';', '{']).unwrap_or(0)];
-        let is_constant = words(friend).any(|w| matches!(w, "constexpr" | "consteval"));
-        let is_deduced = words(friend).any(|w| w == "auto") && !friend.contains("->");
+        // `constexpr friend` is fine too.
+        let before = &text[text[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1)..at];
+        let has = |word: &str| words(before).chain(words(friend)).any(|w| w == word);
+        let is_constant = has("constexpr") || has("consteval");
+        let is_deduced = has("auto") && !friend.contains("->");
         let has_body = text[start + friend.len()..].starts_with('{') || words(friend).last() == Some("default");
         let function = Function::read(friend).filter(|_| (is_constant || is_deduced) && !has_body)?;
         // One with a scope is declared elsewhere, and one without parameters is only found if it is.
@@ -117,6 +120,9 @@ mod tests {
         let later = |text: &str| are_defined_later(&format!("# 1 \"a.h\"\n{text}\n"));
         let friend = "template <int N> struct Flag { friend constexpr auto get(Flag); };";
         assert!(later(friend) && later("struct F { friend auto get(F); };"));
+        assert!(
+            later("struct F { int a; constexpr friend int get(F); };") && later("struct F { auto friend get(F); };")
+        );
         assert!(later(&format!(
             "{friend} template <class T> concept C = requires(T t) {{ get(t); }}; int x = get(1);"
         )));
