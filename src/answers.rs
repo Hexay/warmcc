@@ -16,11 +16,14 @@ use crate::warm::{Job, hash, warm_flags};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::time::SystemTime;
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime};
 use std::{fs, io};
 
 const FILE: &str = "questions";
 const REMEMBERED: &str = "answers";
+/// Real headers take a few seconds.
+const PATIENCE: Duration = Duration::from_secs(60);
 /// Exists if clang cannot leave out the bodies of functions, as before version 20.
 const BODIES: &str = "with-bodies";
 /// Always asked, to see that the list can be read.
@@ -53,6 +56,27 @@ fn read(dump: &str) -> BTreeMap<Question, bool> {
         }
     }
     out
+}
+
+/// What clang dumps. `None` if it fails, or takes too long: each question can multiply those that others ask.
+fn list_questions(clang: &mut Command, file: &Path) -> io::Result<Option<String>> {
+    let said = file.with_extension("said");
+    let mut child = clang.stdout(fs::File::create(file)?).stderr(fs::File::create(&said)?).spawn()?;
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() > PATIENCE {
+            child.kill()?;
+            child.wait()?;
+            return Ok(None);
+        }
+        sleep(Duration::from_millis(5));
+    };
+    let dump = String::from_utf8_lossy(&fs::read(file)?).into_owned();
+    fs::remove_file(file)?;
+    if_ok(Output { status, stdout: Vec::new(), stderr: fs::read(said)? }).map(|ok| ok.map(|_| dump))
 }
 
 /// A second clang that asks the questions after a source, while the first one compiles it.
@@ -89,8 +113,8 @@ impl Job {
         let mut c = self.clang();
         c.args(["-w", "-fsyntax-only", "-fno-color-diagnostics", "-Xclang", "-ast-dump"]);
         c.args(["-Xclang", "-ast-dump-filter=__wcc_", "-x", "c++"]).arg(&probe);
-        let Some(dump) = if_ok(c.output()?)? else { return Ok(false) };
-        let mut questions = read(&String::from_utf8_lossy(&dump.stdout));
+        let Some(dump) = list_questions(&mut c, &dir.join("dump"))? else { return Ok(false) };
+        let mut questions = read(&dump);
         if questions.remove(&(-1, vec!["__wcc_t<int>".to_owned()])).is_none() {
             return Ok(false);
         }

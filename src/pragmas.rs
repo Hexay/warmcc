@@ -62,11 +62,9 @@ pub fn unsafe_one(preprocessed: &str) -> Option<String> {
 const PARTLY_LOST: [&str; 2] = ["\"-Wunused-macros", "\"-Weverything"];
 
 /// True if a header does something that a precompiled header forgets: writes the pragma that clang otherwise only
-/// prints, removes a macro that is built in, turns on a warning about the macros of the source, or declares an `operator new`
-/// that is told the type.
+/// prints, removes a macro that is built in, or turns on a warning about the macros of the source.
 pub fn sets_state(header: &str) -> bool {
     header.contains("__set_pp_state")
-        || header.split("operator").skip(1).any(allocates_by_type)
         || header.lines().any(|line| {
             let turns_on = line.contains("diagnostic warning") || line.contains("diagnostic error");
             let undefined = line.trim_start().strip_prefix('#').and_then(|l| l.trim_start().strip_prefix("undef "));
@@ -74,10 +72,12 @@ pub fn sets_state(header: &str) -> bool {
         })
 }
 
-/// `new(std::type_identity<T>, ...)`: clang forgets that such a function is there.
-fn allocates_by_type(after_operator: &str) -> bool {
-    let declared = &after_operator[..after_operator.find([';', '{']).unwrap_or(after_operator.len())];
-    matches!(first_word(declared.trim_start()), "new" | "delete") && declared.contains("type_identity")
+/// Whether there is an `operator new(std::type_identity<T>, ...)`, which clang forgets.
+pub fn allocates_by_type(preprocessed: &str) -> bool {
+    preprocessed.split("operator").skip(1).any(|after| {
+        let declared = &after[..after.find([';', '{']).unwrap_or(after.len())];
+        matches!(first_word(declared.trim_start()), "new" | "delete") && declared.contains("type_identity")
+    })
 }
 
 /// Adds the macros that use one of `names`, directly or through each other.

@@ -86,6 +86,10 @@ fn an_allocation_function_told_the_type_is_used() {
         template <class T> void* operator new(std::type_identity<T>, std::size_t n, std::align_val_t) \
         { return std::malloc(n); }\n";
     project("typed-new", &["-std=c++20", "-w"], header).warm_up_expecting("refused at #include \"h.h\"");
+    let hidden = header
+        .replace("std::type_identity<T>", "TYPE")
+        .replace("template <", "#define TYPE std::type_identity<T>\ntemplate <");
+    project("typed-new-macro", &["-std=c++20", "-w"], &hidden).warm_up_expecting("refused at #include \"h.h\"");
 }
 
 #[test]

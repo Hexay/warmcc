@@ -71,8 +71,8 @@ compiling a copy of the headers in which `concept C = E;` reads `concept C = ask
 clauses likewise. Headers with a question that cannot be asked again are not reused, and if they change an answer
 themselves, fewer of them are. On a warm compile, a second Clang asks the same questions again after the source, without
 reading function bodies if it is Clang 20 or later. If an answer has changed, the source compiles normally. It is not
-asked again while only the bodies of plain functions change. In C++20 projects this makes background builds up to half
-longer. See `src/answers.rs`, `src/question.rs` and `src/instrument.rs`.
+asked again while only the bodies of plain functions change. In C++20 projects this can double the time
+of background builds; headers that take more than a minute to check are refused. See `src/answers.rs`, `src/question.rs` and `src/instrument.rs`.
 
 **Friends.** If a class befriends one instance of a template, as in `friend class Handle<int>`, Clang checks the other
 instances only where they are used, and forgets to with a precompiled header. A source that names such a template compiles

@@ -53,6 +53,7 @@ impl Job {
         let usable = !contains(text.as_bytes(), TIME_MARK)
             && !inputs.unclear
             && pragmas::unsafe_one(&text).is_none()
+            && !pragmas::allocates_by_type(&text)
             && self.names_can_be_kept(dir, &text)?
             && self.precompile(dir, preamble)?
             && self.behaves_the_same(dir, len)?
