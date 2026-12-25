@@ -28,7 +28,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 28;
+const FORMAT: u32 = 29;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -182,14 +182,13 @@ impl Job {
         if marked.lines().any(|name| body.contains(name)) {
             return Err(MARKED_NAME);
         }
-        let unused = |others: &[String]| {
-            self.leaves_field_unused(cache, dir, entry.preamble_len, &at_risk, &self.text_after(entry, others))
+        let ask_fields = |others: &[String]| {
+            self.ask_about_fields(cache, dir, entry.preamble_len, &at_risk, &self.text_after(entry, others))
+                .map_err(|_| "cache cleared")
         };
-        // Without further headers the answer is known before clang runs.
+        // Without further headers, clang can be asked while the other one compiles.
         let includes_more = body.contains("include") && self.text_after(entry, &[]).contains("include");
-        if !includes_more && unused(&[]) {
-            return Err(UNUSED_FIELD);
-        }
+        let mut fields = if includes_more { None } else { ask_fields(&[])? };
         let befriended = fs::read_to_string(dir.join("friends")).map_err(|_| "cache cleared")?;
         check_text(&self.text_after(entry, &[]), &befriended)?;
         let columns = messages::columns(&self.compile.shared);
@@ -237,7 +236,10 @@ impl Job {
                 return Err(MARKED_NAME);
             }
         }
-        if unused(&others) {
+        if includes_more {
+            fields = ask_fields(&others)?;
+        }
+        if fields.is_some_and(|asked| !asked.all_used().unwrap_or(false)) {
             return Err(UNUSED_FIELD);
         }
         if paths.mistake_any(&others) {

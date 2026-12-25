@@ -7,7 +7,7 @@ use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::{is_word, normalised};
 use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{args, attributes, child, completes, deps, emitted, pragmas, search};
+use crate::{args, attributes, child, completes, deps, emitted, later, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -54,7 +54,7 @@ impl Job {
             && !inputs.unclear
             && pragmas::unsafe_one(&text).is_none()
             && !pragmas::allocates_by_type(&text)
-            && !friends::are_defined_later(&text)
+            && !later::are_defined_later(&text)
             && self.names_can_be_kept(dir, &text)?
             && self.precompile(dir, preamble)?
             && self.behaves_the_same(dir, len)?

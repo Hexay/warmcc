@@ -40,9 +40,9 @@ been fine, but there is no cheap way to tell.
 
 **Unused private fields.** Clang forgets which private fields were still unused when it saves a precompiled header, so
 `-Wunused-private-field` (part of `-Wall`) would be lost. The background build lists those fields from Clang's syntax
-tree. If a source defines the last missing functions of such a class and does not use the field, it is compiled
-normally. If only a macro's argument, a string, an `#if` block or a parameter of the same name mentions the field, Clang
-expands the macros first. See `src/fields.rs`, `src/completes.rs` and `src/hidden.rs`.
+tree. If a source defines the last missing functions of such a class, and it is not plain from the text that it uses the
+field, a second Clang reads the source and prints the class, which shows what is used. If the field is not, the source
+compiles normally. See `src/fields.rs`, `src/completes.rs` and `src/copies.rs`.
 
 **New files.** warmcc records where a new file would change what an `#include` or `__has_include` finds, and looks there
 before each reuse. It also compares everything on disk at the start and end of the background build. Headers that ask
@@ -86,7 +86,8 @@ normally. See `src/friends.rs`.
 **Discarded results.** If the precompiled headers worked but the result could not be used three times in a row, warmcc
 only tries again on every eighth compile, until it works or a header changes.
 
-**Damaged files.** The size of everything saved is recorded. If a file is gone or cut short, the headers are built again.
+**Damaged files.** Everything saved is checked before use: small files by content, large ones by size. If a file is damaged,
+the headers are built again.
 
 **Header names.** Clang stores the header `inc/./a.h` as `/project/inc/a.h`. That would show in messages, and in what
 `assert` and `std::source_location` report from templates. warmcc puts the original names back. If a header is included under two names and it is not clear
@@ -140,8 +141,8 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
   `-fdebug-macro` and a few other flags turn warmcc off: see `src/args.rs`.
 - A source that mentions a macro its headers mark with `#pragma clang deprecated` or `final` compiles normally. If only
   a header included later uses the macro, its warning is lost.
-- A private field that becomes unused gets no warning if that file still uses a field of another class with the same name,
-  or if the class's functions are defined by a macro or through another name for the class.
+- A private field that becomes unused gets no warning if the class's functions are defined by a macro or through another
+  name for the class.
 - If headers ask a concept about a type in an unnamed namespace, `-Wunused-function` can word its warning about a function
   for that type in another way.
 - With UndefinedBehaviorSanitizer and headers found through a relative path, or with both `-flto` and `-g`, most results

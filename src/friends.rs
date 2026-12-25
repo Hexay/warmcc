@@ -11,41 +11,8 @@ use std::collections::BTreeSet;
 const SYSTEM: [&str; 3] = ["/usr/include/", "/c++/", "/lib/clang/"];
 const NAMES_FRIEND: &str = "names a template that a class befriends";
 
-/// Whether a friend is declared whose body can change what a constant expression or a concept says. A template can add
-/// that body from anywhere, even from within a function, and the question is not asked again for those.
-pub fn are_defined_later(preprocessed: &str) -> bool {
-    let text = own_text(preprocessed);
-    let mut names = BTreeSet::new();
-    for at in places(&text, "friend") {
-        let friend = &text[at..at + text[at..].find([';', '{']).unwrap_or(0)];
-        let is_constant = words(friend).any(|w| matches!(w, "constexpr" | "consteval"));
-        let is_deduced = words(friend).any(|w| w == "auto") && !friend.contains("->");
-        let has_body = text[at + friend.len()..].starts_with('{') || words(friend).last() == Some("default");
-        let Some((head, parameters)) = friend.split_once('(').filter(|_| !has_body) else { continue };
-        let head = head.trim_end();
-        let start = head.rfind("operator").unwrap_or_else(|| head.trim_end_matches(is_word).len());
-        // One with a scope is declared elsewhere, and one without parameters is only found if it is.
-        let is_hidden = !head[..start].trim_end().ends_with("::") && !parameters.trim_start().starts_with(')');
-        if (is_constant || is_deduced) && is_hidden {
-            names.insert(&head[start..]);
-        }
-    }
-    names.into_iter().any(|name| !is_declared_outside(&text, name))
-}
-
-/// Whether a function is declared other than as a friend, so that no friend can define it.
-fn is_declared_outside(text: &str, name: &str) -> bool {
-    const NOT_TYPES: [&str; 7] = ["friend", "return", "co_return", "co_yield", "throw", "else", "case"];
-    text.match_indices(name).any(|(at, _)| {
-        let head = &text[text[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1)..at];
-        let has_type = words(head).next().is_some() && !words(head).any(|w| NOT_TYPES.contains(&w));
-        let is_whole = !head.ends_with(is_word) && text[at + name.len()..].trim_start().starts_with('(');
-        is_whole && has_type && !head.contains(['(', '=', '.']) && !head.trim_end().ends_with("::")
-    })
-}
-
 /// Where a word stands by itself.
-fn places<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+pub fn places<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
     let alone = move |at: &usize| !text[..*at].ends_with(is_word) && !text[at + word.len()..].starts_with(is_word);
     text.match_indices(word).map(|(at, _)| at).filter(alone)
 }
@@ -162,28 +129,10 @@ pub fn check_text(text: &str, befriended: &str) -> Result<(), &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::befriended;
 
     fn found(text: &str) -> Vec<String> {
         befriended(text).into_iter().collect()
-    }
-
-    #[test]
-    fn finds_friends_that_only_a_template_can_define() {
-        let later = |text: &str| are_defined_later(&format!("# 1 \"a.h\"\n{text}\n"));
-        let friend = "template <int N> struct Flag { friend constexpr auto get(Flag); };";
-        assert!(later(friend) && later("struct F { friend auto get(F); };"));
-        assert!(later(&format!(
-            "{friend} template <class T> concept C = requires(T t) {{ get(t); }}; int x = get(1);"
-        )));
-        assert!(!later(
-            "struct T { friend constexpr bool operator==(T, T); }; constexpr bool operator==(T a, T b) { return 1; }"
-        ));
-        assert!(!later(
-            "struct T { friend constexpr int n::rep(T); friend constexpr T zero(); friend void swap(T, T); };"
-        ));
-        assert!(!later("struct T { friend constexpr auto operator<=>(T, T) = default; friend auto f(T) -> int; };"));
-        assert!(!later("struct T { friend constexpr int f(T) { return 1; } };"));
     }
 
     #[test]

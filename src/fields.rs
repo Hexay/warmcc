@@ -4,35 +4,24 @@
 //! unused when it saves a precompiled header, so this lists them from clang's syntax tree. If a source then defines
 //! the missing functions (see `completes`) and does not seem to use such a field, it must be compiled normally.
 
+use crate::copies::Copies;
+use crate::risks::last_name;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead};
 
-const KINDS: &[&str] = &[
-    "AccessSpecDecl",
-    "CXXConstructorDecl",
-    "CXXConversionDecl",
-    "CXXDestructorDecl",
-    "CXXMethodDecl",
-    "CXXRecordDecl",
-    "CXXTryStmt",
-    "ClassTemplateDecl",
-    "ClassTemplatePartialSpecializationDecl",
-    "ClassTemplateSpecializationDecl",
-    "CompoundStmt",
-    "DefaultConstructor",
-    "Destructor",
-    "FieldDecl",
-    "FriendDecl",
-    "FunctionDecl",
-    "FunctionTemplateDecl",
-    "UnusedAttr",
-];
+const KINDS: &str = "AccessSpecDecl CXXConstructorDecl CXXConversionDecl CXXDestructorDecl CXXMethodDecl CXXRecordDecl \
+    CXXTryStmt ClassTemplateDecl ClassTemplatePartialSpecializationDecl ClassTemplateSpecializationDecl \
+    CompoundStmt DefaultConstructor Destructor FieldDecl FriendDecl FunctionDecl FunctionTemplateDecl \
+    NamespaceDecl UnusedAttr";
 
 #[derive(Default)]
 struct Class {
     name: String,
+    /// The outermost class around it, or itself, with its namespaces.
+    path: String,
     depth: usize,
     private: bool,
+    is_copied: bool,
     fields: Vec<Field>,
     /// Address and name of each function that is not known to be defined.
     missing: Vec<(String, String)>,
@@ -45,25 +34,33 @@ struct Field {
     /// Of its type, if that is a class.
     class: Option<String>,
     exempt: bool,
+    address: String,
+    referenced: bool,
 }
 
 #[derive(Default)]
 struct Tree {
+    copies: Copies,
     open: Vec<Class>,
     done: Vec<Class>,
     /// Functions that got a body, by the address of any of their declarations.
     defined: HashSet<String>,
     /// How many classes have a name, and how many of them run code to start or end.
     classes: HashMap<String, (u32, u32)>,
+    /// Whether the last class was already found to run code.
+    last_runs_code: bool,
     last_class: String,
+    /// Open namespaces and their depth.
+    namespaces: Vec<(usize, String)>,
+    /// How many classes have a field of a name.
+    field_names: HashMap<String, u32>,
     file: String,
     function: Option<(usize, Vec<String>)>,
     skipping: Option<usize>,
     in_field: Option<usize>,
 }
 
-/// One line for each field at risk: its name, and the functions its class still lacks, such as `A::f`. Takes the lines
-/// of clang's `-ast-dump`, and shows them to `see` too.
+/// One line for each field at risk; see `risks::Risk`. Takes the lines of clang's `-ast-dump`, and shows them to `see` too.
 pub fn at_risk(
     mut dump: impl BufRead,
     system_files: &HashSet<String>,
@@ -86,9 +83,14 @@ impl Tree {
         let (depth, node) = (start / 2, &line[start..]);
         let kind = &node[..node.iter().position(|b| *b == b' ').unwrap_or(node.len())];
         self.close(depth);
+        if self.copies.read(depth, kind, node)
+            && let Some(class) = self.open.last_mut()
+        {
+            class.is_copied = true;
+        }
         let names_a_file = node.iter().take_while(|b| **b != b'\'').any(|b| matches!(b, b'/' | b'.'));
         let relevant =
-            KINDS.iter().any(|k| k.as_bytes() == kind) || (self.in_field.is_some() && kind.ends_with(b"Expr"));
+            KINDS.split(' ').any(|k| k.as_bytes() == kind) || (self.in_field.is_some() && kind.ends_with(b"Expr"));
         if !names_a_file && !relevant {
             return;
         }
@@ -101,7 +103,7 @@ impl Tree {
             return;
         }
         if matches!(kind, "DefaultConstructor" | "Destructor") {
-            if node.contains(" non_trivial") {
+            if node.contains(" non_trivial") && !std::mem::replace(&mut self.last_runs_code, true) {
                 self.classes.entry(self.last_class.clone()).or_default().1 += 1;
             }
             return;
@@ -114,6 +116,7 @@ impl Tree {
         let defines = is_class && words.contains(&"definition");
         if let Some(name) = name_at.and_then(|i| words.get(i + 1)).filter(|_| defines) {
             self.last_class = (*name).to_owned();
+            self.last_runs_code = false;
             self.classes.entry(self.last_class.clone()).or_default().0 += 1;
         }
         let addresses = || {
@@ -122,6 +125,12 @@ impl Tree {
         };
         if defines {
             self.defined.extend(addresses());
+        }
+        if kind == "NamespaceDecl" {
+            let name = words.last().filter(|n| n.starts_with(crate::text::is_word) && !n.contains(':'));
+            let name = name.filter(|n| !matches!(**n, "inline" | "nested")).unwrap_or(&"");
+            self.namespaces.push((depth, (*name).to_owned()));
+            return;
         }
         if self.skipping.is_some() {
             self.template(kind, depth, node);
@@ -139,7 +148,9 @@ impl Tree {
         }
         if defines {
             let private = name_at.is_some_and(|i| words[i] == "class") && !system_files.contains(&self.file);
-            self.open.push(Class { name: self.last_class.clone(), depth, private, ..Default::default() });
+            let own = || self.namespaces.iter().map(|(_, n)| n).chain([&self.last_class]).cloned().collect::<Vec<_>>();
+            let path = self.open.first().map_or_else(|| own().join("::"), |outer| outer.path.clone());
+            self.open.push(Class { name: self.last_class.clone(), path, depth, private, ..Default::default() });
             return;
         }
         self.member(kind, depth, node, &words, system_files);
@@ -182,16 +193,20 @@ impl Tree {
         if depth != class.depth + 1 || words.contains(&"implicit") {
             return;
         }
+        if let (Some(name), "FieldDecl") = (&name, kind) {
+            *self.field_names.entry(name.clone()).or_default() += 1;
+        }
         let quoted = node.split('\'').nth(1).unwrap_or_default();
         match kind {
             "AccessSpecDecl" => class.private = words.ends_with(&["private"]) && !system_files.contains(&self.file),
             // Declared here only, as for a private implementation.
             "CXXRecordDecl" => class.missing.extend(name.map(|n| (words[1].to_owned(), format!("+{n}")))),
             "FriendDecl" => class.friends.extend(last_name(quoted).map(|n| (String::new(), n))),
-            "FieldDecl" if class.private && !words.contains(&"referenced") => {
+            "FieldDecl" if class.private => {
                 let Some(name) = name else { return };
                 let of = node.rsplit('\'').nth(1).and_then(last_name);
-                class.fields.push(Field { name, class: of, exempt: false });
+                let (address, referenced) = (words[1].to_owned(), words.contains(&"referenced"));
+                class.fields.push(Field { name, class: of, exempt: false, address, referenced });
                 self.in_field = Some(depth);
             }
             _ if function => {
@@ -210,6 +225,7 @@ impl Tree {
     fn close(&mut self, depth: usize) {
         self.skipping = self.skipping.filter(|at| depth > *at);
         self.in_field = self.in_field.filter(|at| depth > *at);
+        while self.namespaces.pop_if(|(at, _)| depth <= *at).is_some() {}
         while let Some(class) = self.open.pop_if(|c| depth <= c.depth) {
             // A class is only complete once those inside it are.
             if let Some(outer) = self.open.last_mut() {
@@ -260,8 +276,12 @@ impl Tree {
             if missing.is_empty() {
                 continue;
             }
-            for f in class.fields.iter().filter(|f| !f.exempt && !f.class.as_ref().is_some_and(runs_code)) {
-                out.insert(format!("{}\t{}\n", f.name, missing.join(" ")));
+            let rest = format!("{}\t{}\t{}", missing.join(" "), class.path, class.name);
+            let unused = |f: &&Field| !f.referenced || (class.is_copied && !self.copies.is_used(&f.address));
+            let exempt = |f: &&Field| f.exempt || f.class.as_ref().is_some_and(runs_code);
+            for f in class.fields.iter().filter(unused).filter(|f| !exempt(f)) {
+                let shared = if self.field_names.get(&f.name).is_some_and(|n| *n > 1) { "shared" } else { "own" };
+                out.insert(format!("{}\t{rest}\t{shared}\n", f.name));
             }
         }
         out
@@ -270,13 +290,6 @@ impl Tree {
 
 fn is_function(kind: &str) -> bool {
     matches!(kind, "FunctionDecl" | "CXXMethodDecl" | "CXXConstructorDecl" | "CXXDestructorDecl" | "CXXConversionDecl")
-}
-
-/// `T` in `const ns::T<int>[2]`, or nothing for a pointer or reference.
-fn last_name(of_type: &str) -> Option<String> {
-    let name = of_type.split(['<', '[']).next()?.trim_end();
-    let name = name.rsplit([':', ' ']).next().filter(|n| !n.is_empty())?;
-    (!of_type.ends_with(['*', '&'])).then(|| name.to_owned())
 }
 
 #[cfg(test)]
