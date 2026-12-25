@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 /// A line of `fields::at_risk`.
 pub struct Risk<'a> {
     pub field: &'a str,
-    /// The functions its class still lacks, such as `A::f`.
+    /// What its class still lacks; see `missing`.
     pub missing: &'a str,
     pub path: &'a str,
     pub class: &'a str,
@@ -17,6 +17,12 @@ pub struct Risk<'a> {
 }
 
 impl<'a> Risk<'a> {
+    /// What is in the names of all members, and in few others: `A::`, or `A<` for a specialization.
+    pub fn filter(&self) -> String {
+        let is_special = self.path.rsplit("::").next().and_then(|last| last.strip_suffix('<')) == Some(self.class);
+        format!("{}{}", self.class, if is_special { "<" } else { "::" })
+    }
+
     pub fn read(line: &'a str) -> Option<Self> {
         let [field, missing, path, class, hidden, shared] = *line.split('\t').collect::<Vec<_>>() else { return None };
         Some(Self { field, missing, path, class, is_hidden: hidden == "hidden", is_shared: shared == "shared" })
@@ -72,11 +78,32 @@ fn class_around(member: &str) -> Option<&str> {
     class
 }
 
-/// `T` in `const ns::T<int>[2]`, or nothing for a pointer or reference.
+/// The text outside of all template arguments: `const n::A` for `const n::A<int *>`.
+fn without_arguments(text: &str) -> String {
+    let mut depth = 0;
+    let outside = text.chars().filter(|c| {
+        depth += i32::from(*c == '<') - i32::from(*c == '>');
+        depth == 0 && *c != '>'
+    });
+    outside.collect()
+}
+
+/// `n::T` in `struct n::T<int>`. An unnamed namespace is empty.
+pub fn full_name(of_type: &str) -> String {
+    let name = without_arguments(of_type).replace("(anonymous namespace)", "");
+    name.trim().rsplit(' ').next().unwrap_or_default().to_owned()
+}
+
 pub fn last_name(of_type: &str) -> Option<String> {
-    let name = of_type.split(['<', '[']).next()?.trim_end();
-    let name = name.rsplit([':', ' ']).next().filter(|n| !n.is_empty())?;
-    (!of_type.ends_with(['*', '&'])).then(|| name.to_owned())
+    let name = full_name(of_type).rsplit("::").next().unwrap_or_default().to_owned();
+    (!name.is_empty() && !of_type.ends_with(['*', '&'])).then_some(name)
+}
+
+/// `T` for a field of type `const n::T<int>[2]`. None for a pointer, reference or function.
+pub fn class_of(field_type: &str) -> Option<String> {
+    let outside = without_arguments(field_type).replace("(anonymous namespace)", "");
+    let name = outside.split('[').next()?;
+    if name.contains(['*', '&', '(']) { None } else { last_name(name) }
 }
 
 /// Whether a line of this kind declares a function.
@@ -103,6 +130,18 @@ CXXRecordDecl 0x1 <h.h:1:1, col:9> col:43 imported <undeserialized declarations>
             [of("A", "x"), of("B", "x"), of("A", "y"), of("A", "z")],
             [Some(true), Some(false), Some(false), None]
         );
+    }
+
+    #[test]
+    fn finds_the_class_of_a_field() {
+        assert_eq!(class_of("const n::T<int *>[2]").as_deref(), Some("T"));
+        assert_eq!(class_of("Pool<int>::Handle").as_deref(), Some("Handle"));
+        for other in
+            ["std::vector<int> *const", "std::vector<int> *[4]", "void (*)(const std::vector<int> &)", "T<int> &"]
+        {
+            assert_eq!(class_of(other), None, "{other}");
+        }
+        assert_eq!(full_name("struct std::hash<n::Key>"), "std::hash");
     }
 
     #[test]

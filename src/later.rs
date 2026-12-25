@@ -1,15 +1,14 @@
 //! Friends that only a template can define, as in stateful metaprogramming.
 
 use crate::declarations::{closing, own_text, words};
-use crate::friends::places;
 use crate::text::{first_word, is_word};
 use std::collections::HashSet;
 
-/// A function as declared: what stands before its name, the name, and the type of its first parameter.
+/// A function as declared: what stands before its name, the name, and the types of its parameters.
 struct Function<'a> {
     before: &'a str,
     name: String,
-    first: &'a str,
+    parameters: Vec<&'a str>,
 }
 
 impl<'a> Function<'a> {
@@ -29,7 +28,7 @@ impl<'a> Function<'a> {
             let start = head.rfind("operator").unwrap_or(head.len() - word.len());
             let name = head[start..].split_whitespace().collect();
             let inside = &text[at + 1..at + closing(&text[at..], '(', ')')?];
-            return Some(Self { before: &text[..start], name, first: type_name(inside) });
+            return Some(Self { before: &text[..start], name, parameters: split(inside).map(type_name).collect() });
         }
     }
 
@@ -52,28 +51,89 @@ fn type_name(parameters: &str) -> &str {
     }
 }
 
+/// `int a` and `T<b, c> d` in `int a, T<b, c> d`.
+fn split(parameters: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0;
+    parameters.split(move |c| {
+        depth += i32::from(matches!(c, '(' | '<' | '{' | '[')) - i32::from(matches!(c, ')' | '>' | '}' | ']'));
+        c == ',' && depth == 0
+    })
+}
+
+/// Where a function is: its namespaces, whether that is in a class, and whether a template is around it.
+#[derive(Clone, Default)]
+struct Place<'a> {
+    namespaces: Vec<&'a str>,
+    is_in_class: bool,
+    is_in_template: bool,
+}
+
+/// A function that no friend can define again where it is declared in the same way.
+type Declared<'a> = (Vec<&'a str>, String, Vec<&'a str>, bool);
+
 /// Whether a friend is declared whose body can change what a constant expression or a concept says. A template can add
 /// that body from anywhere, even from within a function, and the question is not asked again for those.
 pub fn are_defined_later(preprocessed: &str) -> bool {
     let text = own_text(preprocessed);
-    let friends = places(&text, "friend").filter_map(|at| {
-        let start = at + "friend".len();
-        let friend = &text[start..start + text[start..].find([';', '{']).unwrap_or(0)];
-        // `constexpr friend` is fine too.
-        let before = &text[text[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1)..at];
-        let has = |word: &str| words(before).chain(words(friend)).any(|w| w == word);
-        let is_constant = has("constexpr") || has("consteval");
-        let is_deduced = has("auto") && !friend.contains("->");
-        let has_body = text[start + friend.len()..].starts_with('{') || words(friend).last() == Some("default");
-        let function = Function::read(friend).filter(|_| (is_constant || is_deduced) && !has_body)?;
-        // One with a scope is declared elsewhere, and one without parameters is only found if it is.
-        (!function.has_scope() && !friend.trim_end().ends_with("()")).then_some(function)
-    });
-    let friends: Vec<_> = friends.collect();
-    !friends.is_empty() && {
-        let outside = declared_outside(&text);
-        friends.iter().any(|f| !outside.contains(&(f.name.clone(), f.first)))
+    let (mut friends, mut outside) = (Vec::new(), HashSet::new());
+    let (mut start, mut places) = (0, vec![Place::default()]);
+    for (at, c) in text.char_indices().filter(|(_, c)| matches!(c, '{' | '}' | ';')) {
+        let whole = text[start..at].trim();
+        let head = without_template(whole);
+        start = at + 1;
+        let place = places.last().cloned().unwrap_or_default();
+        if c == '}' {
+            // The first place is around everything.
+            places.truncate((places.len() - 1).max(1));
+            continue;
+        }
+        let is_template = head.len() < whole.len();
+        if words(head).any(|w| w == "friend") {
+            friends.extend(may_come_later(head, c == '{').map(|f| (f, place.clone())));
+        } else if !place.is_in_class
+            && let Some(f) = Function::read(head)
+            && words(f.before).next().is_some()
+            && !f.has_scope()
+            && !f.before.contains('=')
+        {
+            outside.insert((place.namespaces.clone(), f.name, f.parameters, is_template));
+        }
+        if c == '{' {
+            places.push(inside(head, is_template, place));
+        }
     }
+    !friends.into_iter().all(|(f, place)| is_known(f, place, &outside))
+}
+
+/// The function of a friend declaration without a body that has a constant or deduced result.
+fn may_come_later(head: &str, has_body: bool) -> Option<Function<'_>> {
+    let has = |text: &str, word: &str| words(text).any(|w| w == word);
+    let result = head.split_once("->").map_or(head, |(_, result)| result);
+    let matters = has(head, "constexpr") || has(head, "consteval") || has(result, "auto");
+    let settled = has_body || words(head).last() == Some("default");
+    // One with a scope is declared elsewhere, and one without parameters is only found if it is.
+    Function::read(head).filter(|f| matters && !settled && !f.has_scope() && !head.trim_end().ends_with("()"))
+}
+
+/// A class template can declare many friends that look the same, and only another template declares them all.
+fn is_known<'a>(friend: Function<'a>, place: Place<'a>, outside: &HashSet<Declared<'a>>) -> bool {
+    let Function { name, parameters, .. } = friend;
+    let as_template = (place.namespaces, name, parameters, true);
+    outside.contains(&as_template) || {
+        let (namespaces, name, parameters, _) = as_template;
+        !place.is_in_template && outside.contains(&(namespaces, name, parameters, false))
+    }
+}
+
+/// The place in the braces after `head`.
+fn inside<'a>(head: &'a str, is_template: bool, mut place: Place<'a>) -> Place<'a> {
+    if words(head).any(|w| w == "namespace") {
+        place.namespaces.extend(words(head).filter(|w| !matches!(*w, "namespace" | "inline")));
+    } else if words(head).next() != Some("extern") || head.contains('(') {
+        place.is_in_class = true;
+    }
+    place.is_in_template |= is_template;
+    place
 }
 
 /// Leaves out `template <class T>`.
@@ -81,34 +141,6 @@ fn without_template(head: &str) -> &str {
     let list = head.strip_prefix("template").map(str::trim_start).filter(|rest| rest.starts_with('<'));
     let after = list.and_then(|list| Some(list[closing(list, '<', '>')? + 1..].trim_start()));
     after.map_or(head, without_template)
-}
-
-/// Functions declared in no class, by name and first parameter. No friend can define those again.
-fn declared_outside(text: &str) -> HashSet<(String, &str)> {
-    let (mut found, mut start, mut classes_open, mut heads) = (HashSet::new(), 0, 0, Vec::new());
-    for (at, c) in text.char_indices().filter(|(_, c)| matches!(c, '{' | '}' | ';')) {
-        let head = without_template(text[start..at].trim());
-        if classes_open == 0
-            && c != '}'
-            && let Some(function) = Function::read(head)
-            && words(function.before).next().is_some()
-            && !function.has_scope()
-            && !function.before.contains('=')
-        {
-            found.insert((function.name, function.first));
-        }
-        start = at + 1;
-        // Anything but a namespace can hide what is in it.
-        let hides =
-            !(words(head).any(|w| w == "namespace") || (words(head).next() == Some("extern") && !head.contains('(')));
-        if c == '{' {
-            heads.push(hides);
-            classes_open += usize::from(hides);
-        } else if c == '}' && heads.pop() == Some(true) {
-            classes_open -= 1;
-        }
-    }
-    found
 }
 
 #[cfg(test)]
@@ -141,12 +173,26 @@ mod tests {
         ] {
             assert!(later(&format!("{friend} {other}")), "{other}");
         }
+        for deduced in [
+            "template <int N> struct Flag { friend auto get(Flag) -> auto; };",
+            "struct F { friend auto get(F) -> decltype(auto); };",
+        ] {
+            assert!(later(deduced), "{deduced}");
+        }
+        for other in [
+            "inline int get(Flag<7>, int);",
+            "constexpr int get(Flag<7>);",
+            "namespace m { template <int N> struct Flag; template <int N> int get(Flag<N>); }",
+        ] {
+            assert!(later(&format!("{friend} {other}")), "{other}");
+        }
+        assert!(!later(&format!("{friend} template <int N> constexpr auto get(Flag<N> f) {{ return N; }}")));
         assert!(later("struct F { friend decltype(auto) get(F); }; decltype(x) y(F);"));
         assert!(later(
             "struct F { friend constexpr auto get(F); }; template <int N, class = typename C<get(F{})>::t> int h(F) { }"
         ));
         for same in [
-            "struct T { friend __attribute__((const)) constexpr int f(const T&); }; namespace n { __attribute__((x)) constexpr int f(const n::T& t) { } }",
+            "namespace n { struct T { friend __attribute__((const)) constexpr int f(const T&); }; } namespace n { __attribute__((x)) constexpr int f(const n::T& t) { } }",
             "struct T { friend constexpr bool operator ==(T, T); }; constexpr bool operator== (T a, T b) { return 1; }",
             "struct T { friend constexpr int f(T); }; template <class U = int> requires (C<U>) constexpr int f(T) { return 1; }",
         ] {

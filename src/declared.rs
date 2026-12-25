@@ -1,8 +1,9 @@
 //! Names in the lines of clang's `-ast-dump`.
 
+use crate::defined::operator_name;
 use crate::risks::is_function;
 use crate::text::is_word;
-use crate::uses::{looks_like_field, operator_name};
+use crate::uses::looks_like_field;
 use std::collections::HashMap;
 
 /// How many declarations have a name. Only those that can be mistaken for a field count.
@@ -11,7 +12,8 @@ pub struct Names(HashMap<String, u32>);
 
 impl Names {
     pub fn read(&mut self, kind: &str, words: &[&str]) {
-        let is_other = matches!(kind, "VarDecl" | "EnumConstantDecl") || is_function(kind);
+        let is_other =
+            matches!(kind, "VarDecl" | "EnumConstantDecl" | "TypedefDecl" | "TypeAliasDecl") || is_function(kind);
         // Clang writes `cinit` and the like after the type, which is not here.
         if let Some(name) = words.last()
             && (kind == "FieldDecl" || (is_other && looks_like_field(name)))

@@ -5,9 +5,10 @@
 use crate::cache::Cache;
 use crate::check::if_ok;
 use crate::declarations::classes;
+use crate::defined::Defined;
 use crate::questions::Macro;
 use crate::risks::{Risk, used_in};
-use crate::uses::{defined, surely_used};
+use crate::uses::surely_used;
 use crate::warm::{Job, warm_flags};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,7 +18,8 @@ use std::{fs, io};
 const MACROS: &str = "macros";
 
 /// Each class that is hard to print takes a clang of its own.
-const MOST_CLANGS: usize = 4;
+const MOST_CLANGS: usize = 6;
+const FEW: usize = 2;
 
 /// Clangs that print the classes of some fields.
 pub struct Asked {
@@ -67,8 +69,9 @@ impl Job {
         text: &str,
     ) -> io::Result<Option<Asked>> {
         let risks: Vec<_> = at_risk.lines().filter_map(Risk::read).collect();
-        let members = if risks.is_empty() { HashSet::new() } else { defined(text) };
-        let risks: Vec<_> = risks.into_iter().filter(|r| r.missing.split(' ').all(|m| members.contains(m))).collect();
+        let wanted: BTreeSet<_> = risks.iter().flat_map(|r| r.missing.split(' ')).collect();
+        let defined = Defined::read(text, &wanted.into_iter().collect::<Vec<_>>());
+        let risks: Vec<_> = risks.into_iter().filter(|r| r.missing.split(' ').all(|part| defined.has(part))).collect();
         if risks.is_empty() {
             return Ok(None);
         }
@@ -82,12 +85,13 @@ impl Job {
         }
         // The source may declare it again too, for example as a friend.
         let named: HashSet<_> = classes(text).map(|(name, _)| name).collect();
-        // The filter costs a clang for each class, but shows the most.
-        let is_alone = unsure.iter().all(|r| r.path == unsure[0].path);
-        let is_hidden = |r: &&&Risk| is_alone || r.is_hidden || named.contains(r.class);
+        // The filter costs a clang for each class. But only it shows functions that are `= default` in the source.
+        let all: BTreeSet<_> = unsure.iter().map(|r| r.filter()).collect();
+        let is_filtered = all.len() <= FEW || defaults_functions(text);
+        let is_hidden = |r: &&&Risk| is_filtered || r.is_hidden || named.contains(r.class);
         let shown: BTreeSet<_> = unsure.iter().filter(|r| !is_hidden(r)).map(|r| r.path).collect();
-        let hidden = unsure.iter().filter(is_hidden).filter_map(|r| r.path.rsplit("::").next());
-        let hidden: Vec<_> = hidden.collect::<BTreeSet<_>>().into_iter().collect();
+        let hidden: BTreeSet<_> = unsure.iter().filter(is_hidden).map(|r| r.filter()).collect();
+        let hidden: Vec<_> = hidden.into_iter().collect();
         let print: String = shown.into_iter().map(printing).collect();
         let clangs = match &hidden[..] {
             [] => vec![self.print_classes(cache, dir, len, &print, None)?],
@@ -103,7 +107,7 @@ impl Job {
         Ok(Some(Asked { clangs, fields }))
     }
 
-    /// Starts a clang that reads the source with `print` after it, and prints the members of `class`.
+    /// Starts a clang that reads the source with `print` after it, and prints what has `class` in its name.
     fn print_classes(
         &self,
         cache: &Cache,
@@ -118,13 +122,16 @@ impl Job {
         let mut c = self.clang();
         c.args(warm_flags(dir, len)?).args(["-w", "-fsyntax-only", "-fno-color-diagnostics", "-x", "c++"]);
         if let Some(class) = class {
-            let members = if class.ends_with('<') { class.to_owned() } else { format!("{class}::") };
-            c.args(["-Xclang", "-ast-dump", "-Xclang", &format!("-ast-dump-filter={members}")]);
+            c.args(["-Xclang", "-ast-dump", "-Xclang", &format!("-ast-dump-filter={class}")]);
         }
         c.args(self.in_place_of_source(&source));
         c.stdout(fs::File::create(&printed[0])?).stderr(fs::File::create(&printed[1])?);
         Ok(Printer { clang: c.spawn()?, source, printed })
     }
+}
+
+fn defaults_functions(text: &str) -> bool {
+    text.match_indices("default").any(|(at, word)| text[at + word.len()..].trim_start().starts_with(';'))
 }
 
 /// Has clang print the class `a::b::C`. A namespace without a name is empty here. Clang leaves out fields that it has

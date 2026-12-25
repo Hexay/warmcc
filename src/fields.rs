@@ -6,14 +6,15 @@
 
 use crate::copies::Copies;
 use crate::declared::{Names, namespace_name, operator_in};
-use crate::risks::{is_function, last_name};
+use crate::missing::{Definitions, Friend, Parts};
+use crate::risks::{class_of, is_function, last_name};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead};
 
 const KINDS: &str = "AccessSpecDecl CXXConstructorDecl CXXConversionDecl CXXDestructorDecl CXXMethodDecl CXXRecordDecl \
     CXXTryStmt ClassTemplateDecl ClassTemplatePartialSpecializationDecl ClassTemplateSpecializationDecl \
     CompoundStmt DefaultConstructor Destructor EnumConstantDecl FieldDecl FriendDecl FunctionDecl FunctionTemplateDecl \
-    NamespaceDecl VarDecl UnusedAttr";
+    NamespaceDecl TypeAliasDecl TypedefDecl VarDecl UnusedAttr";
 
 #[derive(Default)]
 struct Class {
@@ -24,10 +25,7 @@ struct Class {
     private: bool,
     is_copied: bool,
     fields: Vec<Field>,
-    /// Address and name of each function that is not known to be defined.
-    missing: Vec<(String, String)>,
-    /// The same for friends, but a class has no address here.
-    friends: Vec<(String, String)>,
+    parts: Parts,
 }
 
 struct Field {
@@ -44,8 +42,7 @@ struct Tree {
     copies: Copies,
     open: Vec<Class>,
     done: Vec<Class>,
-    /// Addresses of functions with a body.
-    defined: HashSet<String>,
+    definitions: Definitions,
     /// How many classes have a name, and how many of them run code to start or end.
     classes: HashMap<String, (u32, u32)>,
     last_runs_code: bool,
@@ -56,7 +53,8 @@ struct Tree {
     /// Classes that may be declared again after their definition.
     redeclared: HashSet<String>,
     file: String,
-    function: Option<(usize, Vec<String>)>,
+    /// Depth and first declaration of the last function.
+    function: Option<(usize, String)>,
     skipping: Option<usize>,
     in_field: Option<usize>,
 }
@@ -121,12 +119,9 @@ impl Tree {
             self.last_runs_code = false;
             self.classes.entry(self.last_class.clone()).or_default().0 += 1;
         }
-        let addresses = || {
-            let previous = words.iter().position(|w| *w == "prev").and_then(|i| words.get(i + 1));
-            words.get(1).into_iter().chain(previous).map(|a| (*a).to_owned())
-        };
+        let first = self.definitions.read(&words);
         if defines {
-            self.defined.extend(addresses());
+            self.definitions.define(&first);
         }
         if kind == "NamespaceDecl" {
             self.namespaces.push((depth, namespace_name(&words).to_owned()));
@@ -138,17 +133,24 @@ impl Tree {
         } else if is_class && !defines && words.contains(&"prev") {
             self.redeclared.extend(words.last().map(|n| (*n).to_owned()));
         }
+        if is_class
+            && !defines
+            && !words.contains(&"implicit")
+            && let Some(name) = name_at.and_then(|i| words.get(i + 1))
+        {
+            self.definitions.declare_class(&first, self.full_name(name));
+        }
         if self.skipping.is_some() {
             self.template(kind, depth, node);
             return;
         }
         if matches!(kind, "ClassTemplateDecl" | "FunctionTemplateDecl" | "ClassTemplatePartialSpecializationDecl") {
             self.skipping = Some(depth);
-            self.function = (kind == "FunctionTemplateDecl").then(|| (depth, addresses().collect()));
+            self.function = (kind == "FunctionTemplateDecl").then(|| (depth, first.clone()));
             let class = self.open.last_mut().filter(|c| self.function.is_some() && depth == c.depth + 1);
             if let Some(class) = class.filter(|_| !words.contains(&"implicit")) {
                 let name = operator_in(before_type).unwrap_or_else(|| words[words.len() - 1].to_owned());
-                class.missing.push((words[1].to_owned(), format!("{}::{name}", class.name)));
+                class.parts.own.push((first, format!("{}::{name}", class.name)));
             }
             return;
         }
@@ -159,35 +161,47 @@ impl Tree {
             let last = format!("{}{}", self.last_class, if is_special { "<" } else { "" });
             let own = || self.namespaces.iter().map(|(_, n)| n).chain([&last]).cloned().collect::<Vec<_>>();
             let path = self.open.first().map_or_else(|| own().join("::"), |outer| outer.path.clone());
-            self.open.push(Class { name: self.last_class.clone(), path, depth, private, ..Default::default() });
+            let parts = Parts { full_name: self.full_name(&self.last_class), address: first, ..Default::default() };
+            self.open.push(Class { name: self.last_class.clone(), path, depth, private, parts, ..Default::default() });
             return;
         }
-        self.member(kind, depth, node, &words, system_files);
+        self.member(kind, depth, node, &words, first, system_files);
+    }
+
+    fn full_name(&self, class: &str) -> String {
+        let around = self.namespaces.iter().map(|(_, n)| &**n).chain(self.open.iter().map(|c| &*c.name));
+        around.chain([class]).collect::<Vec<_>>().join("::")
     }
 
     /// Looks for the body of a function template, two levels below it.
     fn template(&mut self, kind: &str, depth: usize, node: &str) {
-        let Some((at, addresses)) = &self.function else { return };
+        let Some((at, first)) = &self.function else { return };
         let ends = || node.rsplit('\'').next().unwrap_or_default().split(' ').any(|w| w == "delete" || w == "default");
         let has_body = depth == at + 2 && matches!(kind, "CompoundStmt" | "CXXTryStmt");
         if has_body || (depth == at + 1 && is_function(kind) && ends()) {
-            self.defined.extend(addresses.iter().cloned());
+            self.definitions.define(first);
         }
     }
 
-    fn member(&mut self, kind: &str, depth: usize, node: &str, words: &[&str], system_files: &HashSet<String>) {
+    fn member(
+        &mut self,
+        kind: &str,
+        depth: usize,
+        node: &str,
+        words: &[&str],
+        first: String,
+        system_files: &HashSet<String>,
+    ) {
         let name = words.last().filter(|n| !n.contains([':', '<', '>'])).map(|n| (*n).to_owned());
         let name = operator_in(node.split(" '").next().unwrap_or(node)).or(name);
         let function = is_function(kind);
         if function {
-            let before = |word: &str| words.iter().position(|w| *w == word).and_then(|i| words.get(i + 1));
-            let addresses = words.get(1).into_iter().chain(before("prev")).map(|a| (*a).to_owned());
-            self.function = Some((depth, addresses.collect()));
+            self.function = Some((depth, first.clone()));
         }
-        if let (Some((at, addresses)), "CompoundStmt" | "CXXTryStmt") = (&self.function, kind)
+        if let (Some((at, first)), "CompoundStmt" | "CXXTryStmt") = (&self.function, kind)
             && depth == at + 1
         {
-            self.defined.extend(addresses.iter().cloned());
+            self.definitions.define(first);
         }
         let inside_field = self.in_field.is_some_and(|at| depth > at);
         let Some(class) = self.open.last_mut() else { return };
@@ -196,7 +210,7 @@ impl Tree {
             class.fields.last_mut().into_iter().for_each(|f| f.exempt = true);
         }
         if function && kind != "CXXConversionDecl" && depth == class.depth + 2 {
-            class.friends.extend(name.clone().map(|n| (words[1].to_owned(), n)));
+            class.parts.friends.extend(name.clone().map(|n| Friend::Function((first.clone(), n))));
         }
         if depth != class.depth + 1 || words.contains(&"implicit") {
             return;
@@ -205,11 +219,15 @@ impl Tree {
         match kind {
             "AccessSpecDecl" => class.private = words.ends_with(&["private"]) && !system_files.contains(&self.file),
             // Declared here only, as for a private implementation.
-            "CXXRecordDecl" => class.missing.extend(name.map(|n| (words[1].to_owned(), format!("+{n}")))),
-            "FriendDecl" => class.friends.extend(last_name(quoted).map(|n| (String::new(), n))),
+            "CXXRecordDecl" => class.parts.own.extend(name.map(|n| (first, format!("+{n}")))),
+            "FriendDecl" if last_name(quoted).is_some() => {
+                // With its full name last, as in `'class B':'n::B'`.
+                let full = node.rsplit('\'').nth(1).unwrap_or_default();
+                class.parts.friends.push(Friend::Class(full.to_owned()));
+            }
             "FieldDecl" if class.private => {
                 let Some(name) = name else { return };
-                let of = node.rsplit('\'').nth(1).and_then(last_name);
+                let of = node.rsplit('\'').nth(1).and_then(class_of);
                 let (address, referenced) = (words[1].to_owned(), words.contains(&"referenced"));
                 class.fields.push(Field { name, class: of, exempt: false, address, referenced });
                 self.in_field = Some(depth);
@@ -219,7 +237,7 @@ impl Tree {
                 let settled = ["default", "delete", "pure"].iter().any(|w| ends.contains(w));
                 let name = name.unwrap_or_default().replace('~', "");
                 if !settled || (kind == "CXXDestructorDecl" && ends.contains(&"pure")) {
-                    class.missing.push((words[1].to_owned(), format!("{}::{name}", class.name)));
+                    class.parts.own.push((first, format!("{}::{name}", class.name)));
                 }
             }
             _ => {}
@@ -234,7 +252,7 @@ impl Tree {
         while let Some(class) = self.open.pop_if(|c| depth <= c.depth) {
             // A class is only complete once those inside it are.
             if let Some(outer) = self.open.last_mut() {
-                outer.missing.extend(class.missing.iter().cloned());
+                outer.parts.own.extend(class.parts.own.iter().cloned());
             }
             self.done.push(class);
         }
@@ -253,29 +271,12 @@ impl Tree {
         }
     }
 
-    fn undefined(&self, functions: &[(String, String)]) -> Vec<String> {
-        functions.iter().filter(|f| !self.defined.contains(&f.0)).map(|f| f.1.clone()).collect()
-    }
-
-    /// What a friend still lacks: itself, or the functions of a class. `+A` stands for the definition of class `A`.
-    fn missing_for(&self, friend: &(String, String)) -> Vec<String> {
-        if !friend.0.is_empty() {
-            return self.undefined(std::slice::from_ref(friend));
-        }
-        let same_name = self.done.iter().filter(|c| c.name == friend.1).map(|c| self.undefined(&c.missing));
-        same_name.min_by_key(Vec::len).unwrap_or_else(|| vec![format!("+{}", friend.1)])
-    }
-
     fn lines(&self) -> BTreeSet<String> {
         let runs_code = |c: &String| self.classes.get(c).is_some_and(|(all, active)| all == active);
+        let all: Vec<_> = self.done.iter().map(|c| &c.parts).collect();
         let mut out = BTreeSet::new();
         for class in &self.done {
-            let mut missing = self.undefined(&class.missing);
-            if missing.is_empty() {
-                missing = class.friends.iter().flat_map(|f| self.missing_for(f)).collect();
-            }
-            missing.sort_unstable();
-            missing.dedup();
+            let missing = class.parts.missing(&all, &self.definitions);
             if missing.is_empty() {
                 continue; // Clang has already warned.
             }
