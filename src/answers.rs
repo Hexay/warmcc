@@ -20,6 +20,8 @@ use std::{fs, io};
 
 const FILE: &str = "questions";
 const REMEMBERED: &str = "answers";
+/// Exists if clang cannot leave out the bodies of functions, as before version 20.
+const BODIES: &str = "with-bodies";
 /// Name of the text with the questions in clang's messages.
 const PLACE: &str = "warmcc-question";
 /// Always asked, to see that the list can be read.
@@ -44,11 +46,11 @@ fn read(dump: &str) -> BTreeMap<Question, bool> {
             current = names.find(|w| matches!(*w, "__wcc_asked" | "__wcc_yes")).map(|w| (w == "__wcc_yes", Vec::new()));
         } else if let Some((_, list)) = &mut current
             && let Some((_, argument)) = line.split_once("TemplateArgument ")
-            && let Some(("integral " | "type ", quoted)) = argument.split_once('\'')
+            && let Some(argument) = ["integral ", "type "].iter().find_map(|kind| argument.strip_prefix(kind))
         {
-            // `'A':'n::A'` if it was written in another way than its full name.
-            let full = quoted.rsplit("':'").next().unwrap_or(quoted);
-            list.push(full.strip_suffix('\'').unwrap_or(full));
+            // Clang 18 has no quotes around numbers. `'A':'n::A'` if it was not written with its full name.
+            let full = argument.rsplit("':'").next().unwrap_or(argument);
+            list.push(full.trim_matches('\''));
         }
     }
     out
@@ -150,7 +152,7 @@ impl Job {
             }
         }
         // Clang can print types that have no name here, such as those inside functions. Leave out what it rejects.
-        for _ in 0..3 {
+        for _ in 0..4 {
             let questions = lines.join("\n");
             fs::write(&probe, [&self.source[..len], after_source(&questions).as_bytes()].concat())?;
             let mut c = self.asking(dir, len, &probe)?;
@@ -158,6 +160,10 @@ impl Job {
             let messages = String::from_utf8_lossy(&out.stderr).into_owned();
             if if_ok(out)?.is_some() {
                 return fs::write(list, questions).map(|()| true);
+            }
+            if messages.contains("unknown argument") {
+                fs::write(dir.join(BODIES), "")?;
+                continue;
             }
             let (rejected, changed) = complaints(&messages);
             if changed || rejected.is_empty() || !rejected.is_disjoint(&ours) {
@@ -170,10 +176,13 @@ impl Job {
         Ok(false)
     }
 
-    /// Reads a text in place of the source, without the bodies of its functions.
+    /// Reads a text in place of the source, if possible without the bodies of its functions.
     fn asking(&self, dir: &Path, len: usize, text: &Path) -> io::Result<Command> {
         let mut c = self.clang();
-        c.args(warm_flags(dir, len)?).args(["-w", "-fsyntax-only", "-Xclang", "-skip-function-bodies"]);
+        c.args(warm_flags(dir, len)?).args(["-w", "-fsyntax-only"]);
+        if !dir.join(BODIES).exists() {
+            c.args(["-Xclang", "-skip-function-bodies"]);
+        }
         c.args([
             "-fno-color-diagnostics",
             "-fno-caret-diagnostics",
@@ -246,7 +255,7 @@ mod tests {
             | |-VarTemplateSpecializationDecl 0x2 <h:1:1> col:5 __wcc_yes 'const bool'\n\
             | | |-TemplateArgument integral '3'\n| | |-TemplateArgument type '__wcc_t<P &>':'__wcc_t<n::P &>'\n\
             | `-VarTemplateSpecializationDecl 0x2 <h:1:1> col:5 __wcc_asked 'const bool'\n\
-            |   |-TemplateArgument integral '4'\n";
+            |   |-TemplateArgument integral 4\n";
         let expected = [((3, vec!["__wcc_t<n::P &>".to_owned()]), true), ((4, vec![]), false)];
         assert_eq!(read(dump), BTreeMap::from(expected));
     }

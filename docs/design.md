@@ -65,7 +65,7 @@ that the headers may define, and a normal compile did not lack it, the result is
 not in a precompiled header. So warmcc has Clang list the questions that the headers ask and their answers. It does so by
 compiling a copy of the headers in which `concept C = E;` reads `concept C = asked<T> && (E) && yes<T>;`, and `requires`
 clauses likewise. If the headers alone change an answer, fewer of them are reused. On a warm compile, a second Clang asks
-the same questions again after the source, without compiling any function bodies. If an answer has changed, the source
+the same questions again after the source, without reading function bodies if it is Clang 20 or later. If an answer has changed, the source
 compiles normally. It is not asked again while only the bodies of plain functions change. In C++20 projects this
 makes background builds up to half longer. See `src/answers.rs` and
 `src/instrument.rs`.
