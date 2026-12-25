@@ -86,7 +86,11 @@ pub fn add_users(headers: &[String], names: &mut BTreeSet<String>) {
     let mut before = 0;
     while names.len() > before {
         before = names.len();
-        let uses = |m: &&Macro| m.body.split(|c| !is_word(c)).any(|w| names.contains(w));
+        // The name of a section need not be a word.
+        let odd: Vec<_> = names.iter().filter(|n| !n.chars().all(is_word)).collect();
+        let uses = |m: &&Macro| {
+            m.body.split(|c| !is_word(c)).any(|w| names.contains(w)) || odd.iter().any(|n| m.body.contains(n.as_str()))
+        };
         let users: Vec<_> = macros.iter().filter(uses).map(|m| m.name.to_owned()).collect();
         names.extend(users);
     }
