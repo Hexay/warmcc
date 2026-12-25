@@ -3,48 +3,50 @@
 #[allow(dead_code)]
 mod common;
 
-use common::{assert_plain_and_same, project};
+use common::project;
 
-/// Compiles to a call of `strlen` that clang makes by itself.
-const CALLS_STRLEN: &str = "unsigned long g(const char* s) { return __builtin_strlen(s); }";
-
-#[test]
 #[cfg(target_os = "linux")]
-fn a_function_that_clang_calls_is_found_however_it_is_defined() {
-    let body = "(const char*) { return 77; }";
-    let headers = [
-        format!("const int mask = 0xFF'FF'FF; extern \"C\" inline unsigned long strlen{body}\n"),
-        format!(
-            "namespace n __attribute__((visibility(\"default\"))) {{ extern \"C\" inline unsigned long strlen{body} }}\n"
-        ),
-        format!("extern \"C\" inline unsigned long (strlen){body}\n"),
-        format!("unsigned long mine(const char*) __asm__(\"strlen\"); inline unsigned long mine{body}\n"),
-    ];
-    for (i, header) in headers.iter().enumerate() {
-        let p = project(&format!("defined-{i}"), &[], header);
-        p.warm_up();
-        assert_plain_and_same(&p, CALLS_STRLEN, "new symbol names");
-        assert_plain_and_same(&p, &format!("{CALLS_STRLEN} int more;"), "headers refused");
+mod linux {
+    use super::common::{assert_plain_and_same, project};
+
+    /// Compiles to a call of `strlen` that clang makes by itself.
+    const CALLS_STRLEN: &str = "unsigned long g(const char* s) { return __builtin_strlen(s); }";
+
+    #[test]
+    fn a_function_that_clang_calls_is_found_however_it_is_defined() {
+        let body = "(const char*) { return 77; }";
+        let headers = [
+            format!("const int mask = 0xFF'FF'FF; extern \"C\" inline unsigned long strlen{body}\n"),
+            format!(
+                "namespace n __attribute__((visibility(\"default\"))) {{ extern \"C\" inline unsigned long strlen{body} }}\n"
+            ),
+            format!("extern \"C\" inline unsigned long (strlen){body}\n"),
+            format!("unsigned long mine(const char*) __asm__(\"strlen\"); inline unsigned long mine{body}\n"),
+        ];
+        for (i, header) in headers.iter().enumerate() {
+            let p = project(&format!("defined-{i}"), &[], header);
+            p.warm_up();
+            assert_plain_and_same(&p, CALLS_STRLEN, "new symbol names");
+            assert_plain_and_same(&p, &format!("{CALLS_STRLEN} int more;"), "headers refused");
+        }
     }
-}
 
-#[test]
-#[cfg(target_os = "linux")]
-fn missing_symbols_are_seen_in_32_bit_objects() {
-    let header = "extern \"C\" inline unsigned strlen(const char*) { return 77; }\n";
-    let p = project("32-bit", &["-target", "armv7-linux-gnueabi", "-ffreestanding"], header);
-    p.warm_up();
-    assert_plain_and_same(&p, "unsigned g(const char* s) { return __builtin_strlen(s); }", "new symbol names");
-}
+    #[test]
+    fn missing_symbols_are_seen_in_32_bit_objects() {
+        let header = "extern \"C\" inline unsigned strlen(const char*) { return 77; }\n";
+        let p = project("32-bit", &["-target", "armv7-linux-gnueabi", "-ffreestanding"], header);
+        p.warm_up();
+        assert_plain_and_same(&p, "unsigned g(const char* s) { return __builtin_strlen(s); }", "new symbol names");
+    }
 
-#[test]
-#[cfg(target_os = "linux")]
-fn a_header_macro_can_name_a_symbol() {
-    let header = "#define SAME_AS(sym) __asm__(sym)\ninline int impl() { return 3; }\n";
-    let p = project("macro-label", &[], header);
-    p.warm_up();
-    let body = "int other() SAME_AS(\"_Z4implv\"); int g() { return other(); }";
-    assert_plain_and_same(&p, body, "new symbol names");
+    #[test]
+    fn a_header_macro_can_name_a_symbol() {
+        let header = "#define SAME_AS(sym) __asm__(sym)\ninline int impl() { return 3; }\n";
+        let p = project("macro-label", &[], header);
+        p.warm_up();
+        let body = "int other() SAME_AS(\"_Z4implv\"); int g() { return other(); }";
+        assert_plain_and_same(&p, body, "new symbol names");
+    }
 }
 
 #[test]
