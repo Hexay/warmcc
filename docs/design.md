@@ -140,6 +140,8 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 - In C++26, a use of `p._` is accepted although the class has two members named `_`.
 - With `-g`, a template that takes a lambda from a header has the header's absolute path in its name.
 - When compiling for Windows, types without a name can get other symbol names.
+- If a source reaches a header by its absolute name that the first headers reached by a relative one, the dependency file
+  lists only the relative one.
 - If a source reads itself with `#embed __FILE__`, its second entry in the dependency file is missing.
 - Headers that define ordinary functions, such as `-inl.h` files, are often refused: Clang emits those functions in
   another order from a precompiled header.

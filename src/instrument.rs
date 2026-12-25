@@ -1,10 +1,11 @@
 //! Rewrites preprocessed headers so that clang lists every concept it checks: `concept C = E;` becomes
 //! `concept C = asked<n, T> && (E) && yes<n, T>;`, and so do `requires` clauses with a `requires` expression in them.
 
+use crate::clauses::{asks_itself, is_function_head};
 use crate::declarations::{after, closing, words};
 use crate::templates::{
-    Parameter, arguments, clause_end, declared_name, lists, may_change, namespace, numbered, one_line, parameter,
-    skip_space, spell_out, split,
+    Parameter, arguments, clause_end, declared_name, lists, namespace, numbered, one_line, parameter, skip_space,
+    spell_out, split,
 };
 use crate::text::{first_word, number, quoted, raw_string};
 use std::collections::{BTreeSet, HashMap};
@@ -124,11 +125,11 @@ impl<'a> Rewriter<'a> {
         let end = clause_end(self.text, from)?;
         let expression = &self.text[from..end];
         // Those of the standard library use names that only mean something where they stand.
-        if self.in_std() || !may_change(expression) {
-            return Some(end);
-        }
         let head = &self.text[start..at];
         let known = self.parameters(self.scopes.iter().copied().chain([head]));
+        if self.in_std() || !asks_itself(expression, &self.concepts, &known) {
+            return Some(end);
+        }
         let named = |name: &str| !name.is_empty() && words(expression).any(|w| w == name);
         // It may use the parameters of its function. Those with `auto` get a type parameter of their own.
         let (mut own, mut used) = (Vec::new(), Vec::new());
@@ -181,15 +182,7 @@ impl<'a> Rewriter<'a> {
 
     /// Whether `requires` starts a clause here, and not an expression.
     fn starts_clause(&self, start: usize, at: usize, last: &str, last_char: char) -> bool {
-        // `f() && requires` is a clause of a function, if nothing before it makes it an expression.
-        let after_function = || {
-            let head = self.text[start..at].trim_end().trim_end_matches('&').trim_end();
-            let depth = |open, close| head.matches(open).count() == head.matches(close).count();
-            let ends = head.ends_with(')') || matches!(declared_name(head), "const" | "volatile");
-            let is_value = matches!(first_word(head.trim_start()), "return" | "co_return" | "co_yield" | "throw");
-            let assigns = split(head).len() == 1 && head.split('(').next().is_some_and(|h| h.contains('='));
-            ends && depth('(', ')') && !is_value && !assigns
-        };
+        let after_function = || is_function_head(&self.text[start..at]);
         last != "return" && !"=|(!,{;?:".contains(last_char) && (last_char != '&' || after_function())
     }
 
@@ -264,7 +257,7 @@ mod tests {
     fn rewrites_concepts_and_clauses() {
         let text = "# 1 \"/usr/s\" 3\ninline namespace a { template <class T, int N = 3> concept C = N > 1 && requires(T t) { f(t); }; }\n\
             # 1 \"h\"\nnamespace __attribute__((x(1))) b __attribute__((y)) { template <class T> struct S { template <a::C<2> U> void g(U u) requires requires { u + T(); } && C<U, 1> { h(\"requires\"); } };\n\
-            template <class T> requires (is<T>::value) void k(); bool x = requires { 1; }; }";
+            template <class T> requires (C<T>) void k(); bool x = requires { 1; }; }";
         let Rewritten { text: new, constraints: found, .. } = instrument(text).unwrap();
         let list = "0, ::__wcc_t<T>, ::__wcc_v<N>>";
         assert!(
@@ -279,7 +272,7 @@ mod tests {
             ),
             "{new}"
         );
-        assert!(new.ends_with("requires (is<T>::value) void k(); bool x = requires { 1; }; }"), "{new}");
+        assert!(new.ends_with("requires (C<T>) void k(); bool x = requires { 1; }; }"), "{new}");
         assert_eq!(found.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["::a::C", "::b::__wcc_clause1"]);
         assert!(!found[0].in_std && found[1].can_be_asked);
         let definition = "namespace b { template <class T, class U> concept __wcc_clause1 = requires (U u) { requires requires { u + T(); } && C<U, 1>; }; } ";

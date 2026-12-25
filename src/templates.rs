@@ -1,6 +1,6 @@
 //! Takes template heads and `requires` clauses apart.
 
-use crate::declarations::{classes, closing, words};
+use crate::declarations::{classes, closing};
 use crate::text::{first_word, is_word};
 use std::collections::BTreeSet;
 
@@ -17,13 +17,14 @@ pub struct Parameter {
 
 /// `text` split at commas outside brackets.
 pub fn split(text: &str) -> Vec<&str> {
-    let (mut parts, mut depth, mut from) = (Vec::new(), 0, 0);
+    let (mut parts, mut depth, mut angles, mut from) = (Vec::new(), 0, 0, 0);
     for (at, c) in text.char_indices() {
         match c {
-            '<' | '(' | '[' | '{' => depth += 1,
-            '>' if text[..at].ends_with('-') => {}
-            '>' | ')' | ']' | '}' => depth -= 1,
-            ',' if depth == 0 => {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '<' if depth == 0 => angles += 1,
+            '>' if depth == 0 && !text[..at].ends_with('-') => angles -= 1,
+            ',' if depth == 0 && angles == 0 => {
                 parts.push(&text[from..at]);
                 from = at + 1;
             }
@@ -180,13 +181,6 @@ pub fn clause_end(text: &str, mut at: usize) -> Option<usize> {
     }
 }
 
-/// Whether a clause asks anything itself. Concepts are asked about on their own, and a precompiled header keeps the
-/// values of traits.
-pub fn may_change(expression: &str) -> bool {
-    let asks = |w: &str| matches!(w, "requires" | "sizeof" | "alignof" | "decltype" | "noexcept");
-    words(expression).any(asks) || expression.replace("...", "").contains(['.', '-'])
-}
-
 pub fn one_line(text: &str) -> String {
     text.lines().filter(|l| !l.starts_with("# ")).flat_map(str::split_whitespace).collect::<Vec<_>>().join(" ")
 }
@@ -229,6 +223,12 @@ mod tests {
         assert_eq!(spell_out(general, "is<A, A<int>, BA, AB>"), "is<A<T, N...>, A<int>, BA, AB>");
         assert_eq!(spell_out("template <class R, class... P> struct A<R(P...)>", "is<A>"), "is<A<R(P...)>>");
         assert_eq!(spell_out("struct A", "is<A>"), "is<A>");
+    }
+
+    #[test]
+    fn reads_greater_than_in_parentheses() {
+        let list = lists("template <class T, bool B = (sizeof(T) > 8), class U = int> concept C")[0];
+        assert_eq!(split(list), ["class T", " bool B = (sizeof(T) > 8)", " class U = int"]);
     }
 
     #[test]

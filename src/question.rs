@@ -39,8 +39,19 @@ fn scopes(text: &str) -> Vec<&str> {
     found
 }
 
-/// Lines of C++ that each fail to compile if the answer has changed, for the next one to be tried if clang does not
-/// understand one. Clang ignores access where it instantiates explicitly.
+/// Whether a name stands there without the namespace or class that it may belong to.
+fn has_bare_name(values: &str) -> bool {
+    let mut at = 0;
+    values.split(|c| !is_word(c)).any(|word| {
+        let (before, after) = (&values[..at], &values[at + word.len()..]);
+        at += word.len() + after.chars().next().map_or(0, char::len_utf8);
+        !before.ends_with("::") && !after.starts_with("::") && names_other_type(word)
+    })
+}
+
+/// Lines of C++ that each fail to compile if the answer has changed, or if clang does not understand them. All that it
+/// does understand must hold, as the same name can mean another type. Clang ignores access where it instantiates
+/// explicitly.
 pub fn ways_to_ask(id: usize, constraint: &Constraint, arguments: &[String], yes: bool) -> Vec<String> {
     let (mut parameters, mut names, mut values) = (Vec::new(), Vec::new(), Vec::new());
     for (i, argument) in arguments.iter().enumerate() {
@@ -54,15 +65,16 @@ pub fn ways_to_ask(id: usize, constraint: &Constraint, arguments: &[String], yes
     }
     let (parameters, names, values) = (parameters.join(", "), names.join(", "), values.join(", "));
     let name = &constraint.name;
-    let line = format!(
-        "template <{parameters}> struct __wcc_{id} {{ static_assert({name}<{names}> == {yes}); }}; template struct __wcc_{id}<{values}>;"
-    );
+    let line = |way: usize| {
+        format!(
+            "template <{parameters}> struct __wcc_{id}_{way} {{ static_assert({name}<{names}> == {yes}); }}; template struct __wcc_{id}_{way}<{values}>;"
+        )
+    };
+    let is_std = |s: &&str| ["std", "__gnu_cxx"].iter().any(|own| s.split("::").next() == Some(own));
     // Clang prints the arguments of an explicit specialisation as they were written in its namespace.
-    let inside = scopes(&values)
-        .into_iter()
-        .filter(|s| !["std", "__gnu_cxx"].iter().any(|own| s.split("::").next() == Some(own)));
-    let inside: Vec<_> = inside.map(|s| format!("namespace {s} {{ {line} }}")).collect();
-    std::iter::once(line).chain(inside).collect()
+    let inside = scopes(&values).into_iter().filter(|s| has_bare_name(&values) && !is_std(s));
+    let inside = inside.enumerate().map(|(i, s)| format!("namespace {s} {{ {} }}", line(i + 1)));
+    std::iter::once(line(0)).chain(inside).collect()
 }
 
 /// What clang says about the questions, by line.
@@ -135,6 +147,7 @@ mod tests {
         let ways = ways_to_ask(1, &c, &["__wcc_t<a::b::H<W>>".into()], true);
         let starts: Vec<_> = ways.iter().map(|w| w.split(['{', '<']).next().unwrap().trim()).collect();
         assert_eq!(starts, ["template", "namespace a::b", "namespace a"]);
+        assert_eq!(ways_to_ask(1, &c, &["__wcc_t<a::b::H<a::W, int>>".into()], true).len(), 1);
         assert!(ways_to_ask(1, &c, &["int".into()], true).is_empty());
     }
 }

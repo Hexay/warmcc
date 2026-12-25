@@ -43,14 +43,20 @@ pub fn classes(text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-/// Where the bracket that the text starts with is closed.
+/// Where the bracket that the text starts with is closed. A `>` in parentheses or in `->` closes nothing.
 pub fn closing(text: &str, open: char, close: char) -> Option<usize> {
-    let mut depth = 0;
+    let (mut depth, mut inner, mut last) = (0, 0, ' ');
     let at = text.char_indices().find(|(_, c)| {
-        depth += i32::from(*c == open) - i32::from(*c == close);
-        depth <= 0
+        if open == '<' {
+            inner += i32::from(matches!(c, '(' | '[' | '{')) - i32::from(matches!(c, ')' | ']' | '}'));
+        }
+        if inner == 0 && !(*c == '>' && last == '-') {
+            depth += i32::from(*c == open) - i32::from(*c == close);
+        }
+        last = *c;
+        depth <= 0 || inner < 0
     });
-    at.map(|(i, _)| i).filter(|i| *i > 0)
+    at.map(|(i, _)| i).filter(|i| *i > 0 && inner == 0)
 }
 
 /// Preprocessed text that does not come from system headers.

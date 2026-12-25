@@ -94,7 +94,7 @@ impl Job {
         if questions.remove(&(-1, vec!["__wcc_t<int>".to_owned()])).is_none() {
             return Ok(false);
         }
-        // For each line the ways to write it. If none works nobody knows whether the answer still holds.
+        // For each question the lines that ask it. If clang takes none, nobody knows whether the answer still holds.
         let (mut definitions, mut lines) = (BTreeMap::new(), Vec::new());
         for (id, ((n, arguments), yes)) in questions.iter().enumerate() {
             let Some(constraint) = usize::try_from(*n).ok().and_then(|n| constraints.get(n)) else { return Ok(false) };
@@ -109,13 +109,17 @@ impl Job {
             }
             lines.push(ways_to_ask(id, constraint, arguments, *yes));
         }
-        let mut lines: Vec<_> = definitions.into_values().chain(lines).collect();
+        let groups: Vec<_> = definitions.into_values().chain(lines).collect();
+        let local: Vec<_> = groups.iter().map(|ways| is_about_local_type(ways)).collect();
+        let mut dropped = vec![false; groups.len()];
+        let numbered = |(group, ways): (usize, Vec<String>)| ways.into_iter().map(move |way| (group, way));
+        let mut alive: Vec<_> = groups.iter().map(Vec::len).collect();
+        let mut lines: Vec<_> = groups.into_iter().enumerate().flat_map(numbered).collect();
         for _ in 0..6 {
-            let Some(chosen) = lines.iter().map(|ways| ways.first().map(String::as_str)).collect::<Option<Vec<_>>>()
-            else {
+            if alive.iter().zip(&dropped).any(|(ways, dropped)| *ways == 0 && !dropped) {
                 return Ok(false);
-            };
-            let questions = chosen.join("\n");
+            }
+            let questions = lines.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n");
             fs::write(&probe, [&self.source[..len], after_source(&questions).as_bytes()].concat())?;
             let mut c = self.asking(dir, len, &probe)?;
             let out: Output = c.output()?;
@@ -131,13 +135,13 @@ impl Job {
             if said.changed || said.rejected.is_empty() {
                 return Ok(false);
             }
-            for line in said.rejected {
-                let Some(ways) = lines.get_mut(line.wrapping_sub(1)).filter(|ways| !ways.is_empty()) else { continue };
-                if said.unknown.contains(&line) && is_about_local_type(ways) {
-                    ways[0].clear();
-                } else {
-                    ways.remove(0);
-                }
+            for number in said.rejected {
+                let Some((group, line)) = lines.get_mut(number.wrapping_sub(1)).filter(|(_, l)| !l.is_empty()) else {
+                    continue;
+                };
+                line.clear();
+                alive[*group] -= 1;
+                dropped[*group] = local[*group] && said.unknown.contains(&number);
             }
         }
         Ok(false)

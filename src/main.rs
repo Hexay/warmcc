@@ -6,6 +6,7 @@ mod attributes;
 mod cache;
 mod check;
 mod child;
+mod clauses;
 mod completes;
 mod declarations;
 mod deps;

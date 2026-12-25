@@ -73,14 +73,13 @@ pub fn rewrite(depfile: &Path, pch_root: &Path, source: &Path, headers: &[String
     all.push(source.to_owned());
     let flagged: HashSet<_> = all.iter().cloned().collect();
     all.extend(headers.iter().filter(|h| !flagged.contains(*h)).cloned());
-    // Clang lists the preamble's own inputs too, but made absolute.
+    // Clang lists the preamble's own inputs too, but as a precompiled header stores them: absolute, without `.` parts.
+    // Any other name of such a file is one that the source led to.
     let here = working_directories();
-    let mut known: HashSet<_> = all.iter().map(|p| here[0].join(p)).collect();
-    for path in words.into_iter().filter(|p| !ours(p)) {
-        let relative = here.iter().find_map(|d| Path::new(&path).strip_prefix(d).ok()).unwrap_or(Path::new(&path));
-        // A precompiled header drops `.` parts, so this is a second name that the source itself led to.
-        let second_name = path.contains("/./") && !all.contains(&path);
-        if known.insert(here[0].join(relative)) || second_name {
+    let stored: HashSet<_> = all.iter().flat_map(|p| here.iter().map(move |d| stored_name(&d.join(p)))).collect();
+    let mut known: HashSet<_> = all.iter().cloned().collect();
+    for path in words.into_iter().filter(|p| !ours(p) && !stored.contains(p)) {
+        if known.insert(path.clone()) {
             all.push(path);
         }
     }
