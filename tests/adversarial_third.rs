@@ -48,8 +48,8 @@ fn left_by_ctrl_c(p: &Project, program: &str, first: &[&str]) -> usize {
         child.wait().unwrap();
         let files = fs::read_dir(&p.dir).unwrap().filter_map(|f| f.unwrap().file_name().into_string().ok());
         let left: Vec<_> = files.filter(|f| f.starts_with("left") && f != "left.o").collect();
-        left.iter().for_each(|f| fs::remove_file(p.dir.join(f)).unwrap());
-        !left.is_empty()
+        // Clang may still be removing one itself. That one is not left behind.
+        left.iter().filter(|f| fs::remove_file(p.dir.join(f)).is_ok()).count() > 0
     };
     (0..30).filter(|i| interrupt(*i)).count()
 }
