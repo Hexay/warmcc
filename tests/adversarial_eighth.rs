@@ -3,7 +3,7 @@
 #[allow(dead_code)]
 mod common;
 
-use common::{Project, project};
+use common::{Project, assert_plain_and_same, project};
 
 const CPP20: &[&str] = &["-std=c++20"];
 
@@ -83,4 +83,65 @@ fn a_second_name_with_a_dot_stays_in_the_dependency_file() {
     for i in 1..3 {
         p.assert_warm_and_same(&format!("int before;\n#include <in/two.h>\nint g() {{ return two() + {i}; }}"));
     }
+}
+
+/// `f` asks something about a `Point`, and the source then gives it what was missing.
+fn assert_change_is_noticed(name: &str, header: &str, change: &str, call: &str) {
+    let start = "#pragma once\nstruct Out { };\nnamespace geo { struct Point { int x; }; template <class T> struct Box { }; }\n";
+    let p = project(name, CPP20, &format!("{start}{header}"));
+    p.warm_up();
+    p.assert_warm_and_same(&format!("int g() {{ return {call}; }}"));
+    assert_plain_and_same(&p, &format!("{change}\nint g() {{ return {call}; }}"), "changes the answer of a concept");
+}
+
+const PRINTS: &str = "namespace geo { inline Out& operator<<(Out& o, const Point&) { return o; } }";
+
+#[test]
+fn clauses_about_function_parameters_are_asked_again() {
+    let general = "template <class... T> int f(const T&...) { return 1; }\n";
+    let asks = "inline int early() { return f(geo::Point{0}); }\n";
+    for (i, clause) in [
+        "int f(const auto& t) requires requires(Out& o) { o << t; } { return 2; }",
+        "template <class T> int f(const T& t) requires requires(Out& o) { o << t; } { return 2; }",
+        "template <class T> int f(const T& t) requires (sizeof(*static_cast<Out*>(nullptr) << t) > 0) { return 2; }",
+        "template <class T>\n// A\n// long\n// comment\n// that\n// clang\n// skips\n// with\n// a\n// marker\n// of\n// lines\n\
+         int f(const T& t) requires requires(Out& o) { o << t; } { return 2; }",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_change_is_noticed(&format!("clause-{i}"), &format!("{general}{clause}\n{asks}"), PRINTS, "f(geo::Point{1})");
+    }
+}
+
+#[test]
+fn clauses_of_operators_and_members_are_asked_again() {
+    let operators = "struct F { template <class T> int operator()(const T&, ...) const { return 1; }\n\
+        template <class T> int operator()(const T& t, int) const requires requires(Out& o) { o << t; } { return 2; } };\n\
+        inline int early() { return F()(geo::Point{0}, 1); }\n";
+    assert_change_is_noticed("call-operator", operators, PRINTS, "F()(geo::Point{1}, 1)");
+    let qualified = "template <class T> struct G { int get(...) & { return 1; }\n\
+        int get(int) & requires requires(Out& o, T t) { o << t; } { return 2; } };\n\
+        inline int early() { G<geo::Point> g; return g.get(1); }\n";
+    assert_change_is_noticed("ref-qualified", qualified, PRINTS, "[] { G<geo::Point> g; return g.get(1); }()");
+}
+
+#[test]
+fn types_that_clang_prints_without_their_namespace_are_asked_about() {
+    let header = "namespace geo { template <> struct Box<Point> { int y; }; }\n\
+        template <class T> concept Printable = requires(Out& o, const T& t) { o << t; };\n\
+        template <class T> int f(const T&) { return 1; }\ntemplate <Printable T> int f(const T&) { return 2; }\n\
+        inline int early() { return f(geo::Box<geo::Point>{}); }\n";
+    let change = "namespace geo { inline Out& operator<<(Out& o, const Box<Point>&) { return o; } }";
+    assert_change_is_noticed("specialised", header, change, "f(geo::Box<geo::Point>{})");
+}
+
+#[test]
+fn headers_with_a_question_that_cannot_be_asked_are_refused() {
+    let start = "struct Out { };\nstruct Thing { };\nint Thing(int);\n";
+    let header = format!(
+        "{start}template <class T> concept Printable = requires(Out& o, const T& t) {{ o << t; }};\n\
+         inline bool early() {{ return Printable<struct Thing>; }}\n"
+    );
+    project("hidden-name", CPP20, &header).warm_up_expecting("refused at #include \"h.h\"");
 }

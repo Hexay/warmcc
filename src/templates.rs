@@ -1,11 +1,14 @@
 //! Takes template heads and `requires` clauses apart.
 
-use crate::declarations::{classes, closing};
+use crate::declarations::{classes, closing, words};
 use crate::text::{first_word, is_word};
 use std::collections::BTreeSet;
 
-pub struct Parameter<'a> {
-    pub name: &'a str,
+#[derive(Clone)]
+pub struct Parameter {
+    pub name: String,
+    /// What stands for it where the clause is.
+    pub passed: String,
     /// As in `class... T`, without a constraint: a concept must not have one.
     pub text: String,
     pub is_type: bool,
@@ -32,7 +35,7 @@ pub fn split(text: &str) -> Vec<&str> {
 }
 
 /// `None` for parameters without a name, and templates.
-pub fn parameter<'a>(text: &'a str, concepts: &BTreeSet<&str>) -> Option<Parameter<'a>> {
+pub fn parameter(text: &str, concepts: &BTreeSet<&str>) -> Option<Parameter> {
     let declared = text.split('=').next()?.trim();
     let name = declared.rsplit(|c| !is_word(c)).next()?;
     let kind = declared[..declared.len() - name.len()].trim_end();
@@ -45,7 +48,13 @@ pub fn parameter<'a>(text: &'a str, concepts: &BTreeSet<&str>) -> Option<Paramet
     let is_type = matches!(base, "class" | "typename") || (concepts.contains(base) && !kind.ends_with("auto"));
     let dots = if is_pack { "..." } else { "" };
     let plain = if is_type { "class" } else { kind.rsplit(' ').next().filter(|k| *k == "auto").unwrap_or(kind) };
-    Some(Parameter { name, text: format!("{plain}{dots} {name}"), is_type, is_pack })
+    Some(Parameter {
+        name: name.to_owned(),
+        passed: name.to_owned(),
+        text: format!("{plain}{dots} {name}"),
+        is_type,
+        is_pack,
+    })
 }
 
 /// The lists of the `template <...>` that a head starts with.
@@ -53,15 +62,34 @@ pub fn lists(mut head: &str) -> Vec<&str> {
     let mut out = Vec::new();
     while let Some(at) = head.find("template") {
         let rest = head[at + "template".len()..].trim_start();
-        let Some(end) = closing(rest, '<', '>').filter(|_| rest.starts_with('<')) else { break };
+        // The word can also stand in the name of a file.
+        let Some(end) = closing(rest, '<', '>').filter(|_| rest.starts_with('<')) else {
+            head = rest;
+            continue;
+        };
         out.push(&rest[1..end]);
         head = &rest[end + 1..];
     }
     out
 }
 
+/// The list after `operator<<` or `operator()`.
+fn operator_arguments(head: &str) -> Option<&str> {
+    let (before, rest) = head.rsplit_once("operator")?;
+    let rest = rest.trim_start();
+    let symbol = if rest.starts_with("()") || rest.starts_with("[]") { 2 } else { rest.find('(')? };
+    let list = rest[symbol..].trim_start();
+    let end = closing(list, '(', ')').filter(|_| list.starts_with('(') && !before.ends_with(is_word))?;
+    Some(&list[1..end])
+}
+
 /// The parameters of the function that a head declares, without default arguments.
-pub fn arguments(head: &str) -> Option<String> {
+pub fn arguments(head: &str) -> Vec<&str> {
+    let Some(list) = operator_arguments(head).or_else(|| function_arguments(head)) else { return Vec::new() };
+    split(list).into_iter().filter_map(|p| p.split('=').next()).map(str::trim).filter(|p| !p.is_empty()).collect()
+}
+
+fn function_arguments(head: &str) -> Option<&str> {
     let (mut at, mut found) = (0, None);
     while let Some(open) = head[at..].find(['(', '<', '[']).map(|i| at + i) {
         if head[open..].starts_with('[') {
@@ -80,8 +108,21 @@ pub fn arguments(head: &str) -> Option<String> {
         }
         at = end + 1;
     }
-    let list = split(found?).into_iter().filter_map(|p| p.split('=').next()).collect::<Vec<_>>().join(",");
-    Some(list).filter(|l| !l.trim().is_empty())
+    found
+}
+
+/// The name that a declaration without a default ends with.
+pub fn declared_name(text: &str) -> &str {
+    text.trim_end().rsplit(|c| !is_word(c)).next().unwrap_or_default()
+}
+
+/// `text` with every word in `names` replaced by its position there.
+pub fn numbered(text: &str, names: &[&str]) -> String {
+    let words = text.split_inclusive(|c| !is_word(c)).map(|part| {
+        let word = part.trim_end_matches(|c| !is_word(c));
+        names.iter().position(|n| *n == word).map_or(part.to_owned(), |i| format!("${i}{}", &part[word.len()..]))
+    });
+    words.collect()
 }
 
 /// `a::b` out of `[[x]] a::b __attribute__((y))`.
@@ -139,8 +180,15 @@ pub fn clause_end(text: &str, mut at: usize) -> Option<usize> {
     }
 }
 
+/// Whether a clause asks anything itself. Concepts are asked about on their own, and a precompiled header keeps the
+/// values of traits.
+pub fn may_change(expression: &str) -> bool {
+    let asks = |w: &str| matches!(w, "requires" | "sizeof" | "alignof" | "decltype" | "noexcept");
+    words(expression).any(asks) || expression.replace("...", "").contains(['.', '-'])
+}
+
 pub fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.lines().filter(|l| !l.starts_with("# ")).flat_map(str::split_whitespace).collect::<Vec<_>>().join(" ")
 }
 
 /// Inside `template <class T> struct A {`, the name `A` means `A<T>`. Outside it must be written so.
@@ -186,9 +234,11 @@ mod tests {
     #[test]
     fn finds_function_parameters() {
         assert_eq!(
-            arguments("template <class T> [[x(1)]] decltype(a(1)) f(T t, int n = g(1)) noexcept(true)").unwrap(),
-            "T t, int n "
+            arguments("template <class T> [[x(1)]] decltype(a(1)) f(T t, int n = g(1)) noexcept(true)"),
+            ["T t", "int n"]
         );
-        assert!(arguments("template <class T>").is_none() && arguments("template <class T> void f()").is_none());
+        assert!(arguments("template <class T>").is_empty() && arguments("template <class T> void f()").is_empty());
+        assert_eq!(arguments("Out& operator<<(Out& o, const auto& t)"), ["Out& o", "const auto& t"]);
+        assert_eq!(arguments("template <class T> bool operator()(T a) const"), ["T a"]);
     }
 }

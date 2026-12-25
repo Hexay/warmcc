@@ -8,11 +8,12 @@ use crate::cache::Cache;
 use crate::check::if_ok;
 use crate::declarations::words;
 use crate::deps;
-use crate::instrument::{Constraint, instrument};
+use crate::instrument::instrument;
+use crate::question::{PLACE, complaints, has_lambda, is_about_local_type, names_other_type, ways_to_ask};
 use crate::skeleton::skeleton;
-use crate::text::{is_word, normalised, without_comments};
+use crate::text::{normalised, without_comments};
 use crate::warm::{Job, hash, warm_flags};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::SystemTime;
@@ -22,8 +23,6 @@ const FILE: &str = "questions";
 const REMEMBERED: &str = "answers";
 /// Exists if clang cannot leave out the bodies of functions, as before version 20.
 const BODIES: &str = "with-bodies";
-/// Name of the text with the questions in clang's messages.
-const PLACE: &str = "warmcc-question";
 /// Always asked, to see that the list can be read.
 const KNOWN: &str = "constexpr bool __wcc_known = ::__wcc_asked<-1, ::__wcc_t<int>>;\n";
 
@@ -56,55 +55,6 @@ fn read(dump: &str) -> BTreeMap<Question, bool> {
     out
 }
 
-/// Whether a type is, or contains, one that a project may complete or extend.
-fn names_other_type(argument: &str) -> bool {
-    const KEYWORDS: &str = " const volatile unsigned signed char short int long float double bool void wchar_t char8_t \
-        char16_t char32_t __int128 nullptr_t noexcept true false __wcc_t __wcc_v restrict _Float16 __float128 ";
-    let mut in_std = false;
-    let mut at = 0;
-    argument.split(|c| !is_word(c)).any(|word| {
-        let after = &argument[(at + word.len()).min(argument.len())..];
-        let qualified = argument[..at].ends_with("::");
-        at += word.len() + after.chars().next().map_or(0, char::len_utf8);
-        if word.is_empty() || word.starts_with(|c: char| c.is_ascii_digit()) {
-            return false;
-        }
-        in_std = if qualified { in_std } else { matches!(word, "std" | "__gnu_cxx") };
-        !in_std && !KEYWORDS.contains(&format!(" {word} "))
-    })
-}
-
-/// One line of C++ that fails to compile if the answer has changed. Clang ignores access where it instantiates explicitly.
-fn ask_again(id: usize, constraint: &Constraint, arguments: &[String], yes: bool) -> Option<String> {
-    let (mut parameters, mut names, mut values) = (Vec::new(), Vec::new(), Vec::new());
-    for (i, argument) in arguments.iter().enumerate() {
-        let (kind, value) = argument.trim_start_matches("::").strip_prefix("__wcc_")?.split_once('<')?;
-        parameters.push(format!("{} A{i}", if kind == "t" { "class" } else { "auto" }));
-        names.push(format!("A{i}"));
-        values.push(value.strip_suffix('>')?.trim().replace("(anonymous namespace)::", ""));
-    }
-    let (parameters, names, values) = (parameters.join(", "), names.join(", "), values.join(", "));
-    // Nobody can name these, so nobody can declare anything for them alone.
-    if values.contains("(lambda") || values.contains("(unnamed") {
-        return None;
-    }
-    let name = &constraint.name;
-    Some(format!(
-        "template <{parameters}> struct __wcc_{id} {{ static_assert({name}<{names}> == {yes}); }}; template struct __wcc_{id}<{values}>;"
-    ))
-}
-
-/// Lines that clang complains about, and whether an answer is another one.
-fn complaints(messages: &str) -> (BTreeSet<usize>, bool) {
-    let (mut lines, mut changed) = (BTreeSet::new(), false);
-    for message in messages.lines().filter(|m| m.contains("error: ")) {
-        changed |= message.contains("static assertion failed") && message.starts_with(PLACE);
-        let place = message.strip_prefix(PLACE).and_then(|m| m.strip_prefix(':'));
-        lines.extend(place.and_then(|p| p.split(':').next()?.parse::<usize>().ok()));
-    }
-    (lines, changed)
-}
-
 /// A second clang that asks the questions after a source, while the first one compiles it.
 pub struct Asking {
     clang: Child,
@@ -129,9 +79,13 @@ impl Job {
     /// Lists the questions about types of the project in `questions`. False if a header changes the answer of another.
     pub fn answers_are_kept(&self, dir: &Path, len: usize, preprocessed: &str) -> io::Result<bool> {
         let list = dir.join(FILE);
-        let Some((text, constraints)) = instrument(preprocessed) else { return fs::write(list, "").map(|()| true) };
+        let Some(rewritten) = instrument(preprocessed) else { return fs::write(list, "").map(|()| true) };
+        if rewritten.unclear {
+            return Ok(false);
+        }
+        let constraints = rewritten.constraints;
         let probe = dir.join("probe.cc");
-        fs::write(&probe, text + "\n" + KNOWN)?;
+        fs::write(&probe, rewritten.text + "\n" + KNOWN)?;
         let mut c = self.clang();
         c.args(["-w", "-fsyntax-only", "-fno-color-diagnostics", "-Xclang", "-ast-dump"]);
         c.args(["-Xclang", "-ast-dump-filter=__wcc_", "-x", "c++"]).arg(&probe);
@@ -140,20 +94,28 @@ impl Job {
         if questions.remove(&(-1, vec!["__wcc_t<int>".to_owned()])).is_none() {
             return Ok(false);
         }
-        let defined = || constraints.iter().filter(|c| !c.definition.is_empty());
-        let mut lines: Vec<String> = defined().map(|c| c.definition.clone()).collect();
-        // Clauses of the project. If they cannot be asked again, nobody knows whether they still hold.
-        let ours = defined().enumerate().filter(|(_, c)| !c.in_system_header).map(|(i, _)| i + 1);
-        let ours: BTreeSet<_> = ours.collect();
+        // For each line the ways to write it. If none works nobody knows whether the answer still holds.
+        let (mut definitions, mut lines) = (BTreeMap::new(), Vec::new());
         for (id, ((n, arguments), yes)) in questions.iter().enumerate() {
-            let Some(constraint) = usize::try_from(*n).ok().and_then(|n| constraints.get(n)) else { continue };
-            if !constraint.in_system_header || arguments.iter().any(|a| names_other_type(a)) {
-                lines.extend(ask_again(id, constraint, arguments, *yes));
+            let Some(constraint) = usize::try_from(*n).ok().and_then(|n| constraints.get(n)) else { return Ok(false) };
+            if has_lambda(arguments) || (constraint.in_std && !arguments.iter().any(|a| names_other_type(a))) {
+                continue;
             }
+            if !constraint.can_be_asked {
+                return Ok(false);
+            }
+            if !constraint.definition.is_empty() {
+                definitions.insert(n, vec![constraint.definition.clone()]);
+            }
+            lines.push(ways_to_ask(id, constraint, arguments, *yes));
         }
-        // Clang can print types that have no name here, such as those inside functions. Leave out what it rejects.
-        for _ in 0..4 {
-            let questions = lines.join("\n");
+        let mut lines: Vec<_> = definitions.into_values().chain(lines).collect();
+        for _ in 0..6 {
+            let Some(chosen) = lines.iter().map(|ways| ways.first().map(String::as_str)).collect::<Option<Vec<_>>>()
+            else {
+                return Ok(false);
+            };
+            let questions = chosen.join("\n");
             fs::write(&probe, [&self.source[..len], after_source(&questions).as_bytes()].concat())?;
             let mut c = self.asking(dir, len, &probe)?;
             let out: Output = c.output()?;
@@ -165,12 +127,17 @@ impl Job {
                 fs::write(dir.join(BODIES), "")?;
                 continue;
             }
-            let (rejected, changed) = complaints(&messages);
-            if changed || rejected.is_empty() || !rejected.is_disjoint(&ours) {
+            let said = complaints(&messages);
+            if said.changed || said.rejected.is_empty() {
                 return Ok(false);
             }
-            for line in rejected {
-                lines.get_mut(line.wrapping_sub(1)).map(String::clear);
+            for line in said.rejected {
+                let Some(ways) = lines.get_mut(line.wrapping_sub(1)).filter(|ways| !ways.is_empty()) else { continue };
+                if said.unknown.contains(&line) && is_about_local_type(ways) {
+                    ways[0].clear();
+                } else {
+                    ways.remove(0);
+                }
             }
         }
         Ok(false)
@@ -258,17 +225,5 @@ mod tests {
             |   |-TemplateArgument integral 4\n";
         let expected = [((3, vec!["__wcc_t<n::P &>".to_owned()]), true), ((4, vec![]), false)];
         assert_eq!(read(dump), BTreeMap::from(expected));
-    }
-
-    #[test]
-    fn knows_types_of_the_project() {
-        for own in ["__wcc_t<n::P &>", "__wcc_t<std::vector<P>>", "__wcc_t<const P>", "__wcc_v<E::a>"] {
-            assert!(names_other_type(own), "{own}");
-        }
-        for other in
-            ["__wcc_t<const std::vector<unsigned int, std::allocator<int>> &>", "__wcc_v<3>", "__wcc_t<char *>"]
-        {
-            assert!(!names_other_type(other), "{other}");
-        }
     }
 }

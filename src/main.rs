@@ -22,6 +22,7 @@ mod paths;
 mod plan;
 mod pragmas;
 mod preamble;
+mod question;
 mod questions;
 mod search;
 mod skeleton;

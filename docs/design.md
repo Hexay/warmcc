@@ -68,11 +68,11 @@ missing symbol that could be such a function, and that no normal compile lacked,
 **Concepts.** Clang remembers the first answer to a question such as "can a `Point` be printed?" for the rest of a file, but
 not in a precompiled header. So warmcc has Clang list the questions that the headers ask and their answers. It does so by
 compiling a copy of the headers in which `concept C = E;` reads `concept C = asked<T> && (E) && yes<T>;`, and `requires`
-clauses likewise. If the headers alone change an answer, fewer of them are reused. On a warm compile, a second Clang asks
-the same questions again after the source, without reading function bodies if it is Clang 20 or later. If an answer has changed, the source
-compiles normally. It is not asked again while only the bodies of plain functions change. In C++20 projects this
-makes background builds up to half longer. See `src/answers.rs` and
-`src/instrument.rs`.
+clauses likewise. Headers with a question that cannot be asked again are not reused, and if they change an answer
+themselves, fewer of them are. On a warm compile, a second Clang asks the same questions again after the source, without
+reading function bodies if it is Clang 20 or later. If an answer has changed, the source compiles normally. It is not
+asked again while only the bodies of plain functions change. In C++20 projects this makes background builds up to half
+longer. See `src/answers.rs`, `src/question.rs` and `src/instrument.rs`.
 
 **Friends.** If a class befriends one instance of a template, as in `friend class Handle<int>`, Clang checks the other
 instances only where they are used, and forgets to with a precompiled header. A source that names such a template compiles
@@ -117,9 +117,8 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 
 ## Known gaps
 
-- Some concept questions are not asked again, such as those about explicit specialisations in a namespace and clauses
-  that name only function parameters. This is being fixed. Nor are those about lambdas and other types that have no
-  name outside a function, and `requires` clauses in the standard library that are not written as a concept.
+- Concept questions about types that contain a lambda are not asked again, nor are `requires` clauses in the standard
+  library that are not written as a concept. An answer that changes and changes back within a source is not noticed.
 - Code that uses a private or protected member without permission can be accepted if a template does it and the source
   reaches that template only through another name. A `requires` expression can then also say that it may.
 - With `-g`, a few declarations that nothing refers to are missing from the debug info, as with any Clang PCH.
