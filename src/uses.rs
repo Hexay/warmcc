@@ -1,7 +1,7 @@
 //! Which fields the text of a source surely uses, without parsing it.
 
-use crate::declarations::words;
-use crate::questions::directive;
+use crate::declarations::{closing, words};
+use crate::questions::{Macro, directive};
 use crate::text::{first_word, is_word, token};
 use std::collections::HashSet;
 
@@ -49,7 +49,11 @@ pub fn looks_like_field(name: &str) -> bool {
 }
 
 /// Names of fields that are used beyond doubt.
-pub fn surely_used<'a>(text: &'a str, macros: &HashSet<&str>) -> HashSet<&'a str> {
+pub fn surely_used<'a>(text: &'a str, macros: &HashSet<&str>, gluing: &HashSet<&str>) -> HashSet<&'a str> {
+    // Another way to write `#`.
+    if text.contains("%:") {
+        return HashSet::new();
+    }
     let certain = certain(text, macros);
     let mut used = HashSet::new();
     for (before, word, after) in placed_words(&certain).filter(|(_, w, _)| looks_like_field(w)) {
@@ -60,6 +64,12 @@ pub fn surely_used<'a>(text: &'a str, macros: &HashSet<&str>) -> HashSet<&'a str
             used.insert(word);
         }
     }
+    // Macros can put names together: `FIELD(size)` for `int size_`.
+    let mut passed = passed_to_macros(text, gluing);
+    if text.contains("##") {
+        passed.extend(text.lines().filter_map(Macro::read).flat_map(|m| words(m.body)));
+    }
+    used.retain(|name| !passed.iter().any(|w| w != name && (name.starts_with(w) || name.ends_with(w))));
     let mut declared = HashSet::new();
     for (before, word, after) in placed_words(text).filter(|(_, w, _)| used.contains(w)) {
         if !declared.contains(word) && may_be_declared(before, after, macros) {
@@ -69,8 +79,21 @@ pub fn surely_used<'a>(text: &'a str, macros: &HashSet<&str>) -> HashSet<&'a str
     placed_words(text).map(|(_, w, _)| w).filter(|w| used.contains(w) && !declared.contains(w)).collect()
 }
 
+pub fn passed_to_macros<'a>(text: &'a str, macros: &HashSet<&str>) -> HashSet<&'a str> {
+    let calls = placed_words(text).filter(|(_, w, after)| macros.contains(w) && after.starts_with('('));
+    calls.flat_map(|(_, _, after)| words(&after[..closing(after, '(', ')').unwrap_or(after.len())])).collect()
+}
+
 /// Whether a name may be declared here, as in `int x,` or `const T& x)`. True for all but well-known places of a use.
 fn may_be_declared(before: &str, after: &str, macros: &HashSet<&str>) -> bool {
+    // As in `int (x)(2);`.
+    let after_bracket = after.strip_prefix(')').map(str::trim_start).unwrap_or_default();
+    if before.ends_with('(') && after_bracket.starts_with(['(', '{', '[', '=']) && !after_bracket.starts_with("==") {
+        let outer = last_word(before[..before.len() - 1].trim_end());
+        if !outer.is_empty() && !is_statement(outer) {
+            return true;
+        }
+    }
     let last = last_word(before);
     if !last.is_empty() {
         return !is_no_type(last);
@@ -103,14 +126,39 @@ fn is_statement(word: &str) -> bool {
     matches!(word, "" | "for" | "if" | "while" | "switch")
 }
 
-fn last_word(text: &str) -> &str {
+/// Whether a name follows a type, perhaps with a scope between them, as in `const int n::A<B>::x`.
+pub fn follows_type(before: &str) -> bool {
+    let mut before = before;
+    while let Some(scope) = before.strip_suffix("::") {
+        let is_global = scope.ends_with(char::is_whitespace);
+        before = scope.trim_end();
+        if is_global {
+            break;
+        }
+        if before.ends_with('>') {
+            let mut depth = 0;
+            let start = before.char_indices().rev().take(1000).find(|(_, c)| {
+                depth += i32::from(*c == '>') - i32::from(*c == '<');
+                depth == 0
+            });
+            before = start.map_or("", |(at, _)| before[..at].trim_end());
+        }
+        before = before.trim_end_matches(is_word).trim_end();
+    }
+    before.ends_with(['&', '*', '>']) && !before.ends_with("->")
+        || (before.ends_with(is_word) && !is_no_type(last_word(before)))
+}
+
+pub fn last_word(text: &str) -> &str {
     text.rsplit(|c| !is_word(c)).next().unwrap_or_default()
 }
 
 /// The text before the bracket that is still open at the end, and that bracket. `None` if a string is in the way.
 fn open_bracket(text: &str) -> Option<(&str, char)> {
+    // Far enough for real code, and long tables take no time.
+    const FAR: usize = 4000;
     let mut depth = 0;
-    for (at, c) in text.char_indices().rev() {
+    for (at, c) in text.char_indices().rev().take(FAR) {
         match c {
             '"' | '\'' => return None,
             ')' | ']' | '}' => depth += 1,
@@ -155,7 +203,7 @@ mod tests {
     #[test]
     fn only_certain_uses_count() {
         let macros = ["assert", "assert2"].into();
-        let used = |body: &str| surely_used(body, &macros).contains("x_");
+        let used = |body: &str| surely_used(body, &macros, &HashSet::from(["assert2"])).contains("x_");
         for body in [
             "assert(x_ < (2));",
             "assert (g(x_));",
@@ -178,6 +226,8 @@ mod tests {
             "g(x_); offsetof(A, x_);",
             "g(x_); assert(int a, x_);",
             "g(x_); assert2(x_);",
+            "g(x_); assert2(x);",
+            "g(x_); int (x_)(2);",
             "g(x_); template <int x_> struct B;",
             "g(x_); template <class... T> void f(T... x_) {}",
             "g(x_); decltype(v.size()) x_ = 0;",
@@ -199,6 +249,6 @@ mod tests {
         ] {
             assert!(used(body), "{body}");
         }
-        assert!(!surely_used("g(size);", &macros).contains("size"));
+        assert!(!surely_used("g(size);", &macros, &HashSet::new()).contains("size"));
     }
 }

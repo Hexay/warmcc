@@ -2,8 +2,8 @@
 
 use crate::declarations::closing;
 use crate::missing::UNKNOWN;
-use crate::text::is_word;
-use crate::uses::placed_words;
+use crate::text::{first_word, is_word};
+use crate::uses::{last_word, passed_to_macros, placed_words};
 use std::collections::HashSet;
 
 /// `operator<<` from what follows `operator`. Without the rest if that is a word, as in `operator bool`.
@@ -21,11 +21,15 @@ pub struct Defined<'a> {
     scoped: HashSet<String>,
     functions: HashSet<String>,
     classes: HashSet<&'a str>,
+    /// Given to a macro that may define any function of a class.
+    made: HashSet<&'a str>,
 }
 
 impl<'a> Defined<'a> {
     /// Takes parts of a class as `missing` writes them.
-    pub fn read(text: &'a str, wanted: &[&str]) -> Self {
+    pub fn read(text: &'a str, wanted: &[&str], macros: &HashSet<&str>, defining: &HashSet<&str>) -> Self {
+        let made = passed_to_macros(text, defining);
+        let passed = passed_to_macros(text, macros);
         let names: HashSet<_> = wanted.iter().map(|part| last_name(part)).collect();
         let [mut scoped, mut functions] = [HashSet::new(), HashSet::new()];
         let [mut all, mut classes] = [HashSet::new(), HashSet::new()];
@@ -33,6 +37,13 @@ impl<'a> Defined<'a> {
             all.insert(word);
             let name = if word == "operator" { operator_name(after) } else { word.to_owned() };
             if !names.contains(&*name) {
+                continue;
+            }
+            let is_passed = passed.contains(word) && before.ends_with(['(', ',']) && after.starts_with([')', ',']);
+            if is_passed || macros.contains(last_word(before)) || macros.contains(first_word(after)) {
+                classes.insert(word);
+                scoped.insert(name.clone());
+                functions.insert(name);
                 continue;
             }
             if may_be_class_body(after) {
@@ -46,15 +57,15 @@ impl<'a> Defined<'a> {
                 functions.insert(name);
             }
         }
-        Self { words: all, scoped, functions, classes }
+        Self { words: all, scoped, functions, classes, made }
     }
 
     pub fn has(&self, part: &str) -> bool {
         let name = last_name(part);
         match part.rsplit_once("::") {
-            _ if part == UNKNOWN => true,
+            _ if part.starts_with(UNKNOWN) => true,
             _ if part.starts_with('+') => self.classes.contains(name),
-            Some((class, _)) => self.words.contains(class) && self.scoped.contains(name),
+            Some((class, _)) => self.made.contains(class) || (self.words.contains(class) && self.scoped.contains(name)),
             None => self.functions.contains(name),
         }
     }
@@ -83,14 +94,19 @@ fn after_operator(after: &str) -> &str {
 fn may_be_class_body(after: &str) -> bool {
     let after = if after.starts_with('<') { after_bracket(after, '<', '>') } else { Some(after) };
     let Some(after) = after else { return true };
-    let after = after.strip_prefix("final").map_or(after, str::trim_start);
+    // `final`, or a macro for it.
+    let after = after.trim_start_matches(|c: char| is_word(c) || c.is_whitespace());
     after.starts_with(['{', '#']) || (after.starts_with(':') && !after.starts_with("::"))
 }
 
 /// Whether a function may be defined whose name is before `after`. After a call comes `;` or an operator instead.
-fn may_be_function_body(after: &str) -> bool {
+pub fn may_be_function_body(after: &str) -> bool {
     let after = if after.starts_with('<') { after_bracket(after, '<', '>') } else { Some(after) };
     let Some(mut after) = after else { return true };
+    while let Some(rest) = after.strip_prefix("[[") {
+        let Some(end) = rest.find("]]") else { return true };
+        after = rest[end + 2..].trim_start();
+    }
     // As in `int (f)(A&) {`.
     after = after.trim_start_matches(|c: char| c == ')' || c.is_whitespace());
     if !after.starts_with('(') {
@@ -114,7 +130,9 @@ mod tests {
 
     #[test]
     fn finds_what_completes_a_class() {
-        let has = |text: &str, part: &str| Defined::read(text, &[part]).has(part);
+        let has = |text: &str, part: &str| {
+            Defined::read(text, &[part], &HashSet::from(["SELF", "NONE", "DECL"]), &HashSet::from(["GET"])).has(part)
+        };
         for (text, part) in [
             ("A::A() : x(1) {} int A :: f() { return 2; }", "A::f"),
             ("A::~A() {}", "A::A"),
@@ -126,6 +144,12 @@ mod tests {
             ("struct alignas(8) A::Impl final { int y; };", "+Impl"),
             ("struct Codec<int>::Impl : Base { int y; };", "+Impl"),
             ("class [[x]] Out {};", "+Out"),
+            ("struct A::Impl Q_DECL_FINAL : B {};", "+Impl"),
+            ("int A::f [[gnu::cold]] () {}", "A::f"),
+            ("int A::f NONE { return 1; }", "A::f"),
+            ("SELF A(int) {}", "A::A"),
+            ("DECL(A) { int x; };", "+A"),
+            ("GET(A)", "A::f"),
             ("S& operator<<(S& s, A) {}", "operator<<"),
             ("S& ::n::operator << (S& s, A) {}", "operator<<"),
             ("void swap(A& a, A& b) {}", "swap"),

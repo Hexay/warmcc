@@ -41,7 +41,7 @@ const REFUSED_PREFIXES: &str = "-Wp, -Wmax-tokens -Winclude-next-absolute-path -
     -fcxx-modules -fpch -fprebuilt-module -fprofile-arcs -ftest-coverage -fcoverage-mapping -fsyntax-only -fdebug-macro \
     -fcrash -ftime- -fsave- -foptimization-record -fstack-usage -fplugin -fpass-plugin -fproc-stat-report -fdump \
     -fdiagnostics-format -fdiagnostics-absolute-paths -fno-integrated-as -fembed-bitcode -fopenacc -fdiagnostics-show-hotness -frecord- -fworking-directory -fdebug-compilation-dir \
-    -ffile-compilation-dir -gen-reproducer -gmodules -grecord";
+    -ffile-compilation-dir -fno-show-source-location -gen-reproducer -gmodules -grecord";
 
 /// Followed by a directory that clang searches for headers.
 const DIRECTORY_FLAGS: &str = "-isystem -iquote -idirafter -iframework -cxx-isystem -stdlib++-isystem -I -F";

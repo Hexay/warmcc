@@ -1,6 +1,7 @@
 //! What `fields` lists about private fields, and what clang prints about them after a source.
 
 use crate::copies::Copies;
+use crate::missing::UNKNOWN;
 use std::collections::{HashMap, HashSet};
 
 /// A line of `fields::at_risk`.
@@ -21,6 +22,12 @@ impl<'a> Risk<'a> {
     pub fn filter(&self) -> String {
         let is_special = self.path.rsplit("::").next().and_then(|last| last.strip_suffix('<')) == Some(self.class);
         format!("{}{}", self.class, if is_special { "<" } else { "::" })
+    }
+
+    /// The templates it befriends that clang may have to fill in.
+    pub fn instances(&self) -> Vec<String> {
+        let names = self.missing.split(' ').filter_map(|part| part.strip_prefix(UNKNOWN));
+        names.filter(|name| !name.is_empty()).map(str::to_owned).collect()
     }
 
     pub fn read(line: &'a str) -> Option<Self> {

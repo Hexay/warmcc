@@ -80,6 +80,15 @@ pub fn allocates_by_type(preprocessed: &str) -> bool {
     })
 }
 
+/// Whether a function contains assembly. With `-flto` clang writes down where that is, which differs.
+pub fn has_assembly(preprocessed: &str) -> bool {
+    crate::uses::placed_words(preprocessed).any(|(before, word, after)| {
+        matches!(word, "asm" | "__asm" | "__asm__")
+            && (before.is_empty() || before.ends_with([';', '{', '}', ')', ':']) || before.ends_with("else"))
+            && (after.starts_with(['v', '_', 'i', 'g']) || before.ends_with(['{', ';', '}']))
+    })
+}
+
 /// Adds the macros that use one of `names`, directly or through each other.
 pub fn add_users(headers: &[String], names: &mut BTreeSet<String>) {
     let macros: Vec<_> = headers.iter().flat_map(|h| h.lines()).filter_map(Macro::read).collect();

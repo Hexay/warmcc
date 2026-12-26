@@ -5,8 +5,8 @@
 //! the missing functions and does not use such a field (see `completes`), it must be compiled normally.
 
 use crate::copies::Copies;
-use crate::declared::{Names, operator_in};
-use crate::missing::{Definitions, Friend, Parts};
+use crate::declared::{Names, last_file, operator_in, without_tilde};
+use crate::missing::{Definitions, Friend, Parts, instance_of};
 use crate::risks::{class_of, is_function, last_name};
 use crate::scopes::Scopes;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -98,7 +98,7 @@ impl Tree {
         let node = &*String::from_utf8_lossy(node);
         let kind = node.split(' ').next().unwrap_or_default();
         if names_a_file {
-            self.follow_file(node);
+            self.file = last_file(node).map_or_else(|| std::mem::take(&mut self.file), str::to_owned);
         }
         if !relevant {
             return;
@@ -141,6 +141,9 @@ impl Tree {
         {
             let around = self.open.last().map(|c| &*c.parts.full_name);
             self.definitions.declare_class(&first, self.scopes.name_class(&words, name, around));
+        }
+        if defines && words.contains(&"implicit_instantiation") {
+            self.definitions.add_instance(self.scopes.name_class(&words, &self.last_class, None));
         }
         if self.skipping.is_some() {
             self.template(kind, depth, node);
@@ -208,8 +211,10 @@ impl Tree {
         if inside_field && kind == "UnusedAttr" {
             class.fields.last_mut().into_iter().for_each(|f| f.exempt = true);
         }
-        if function && kind != "CXXConversionDecl" && depth == class.depth + 2 {
-            class.parts.friends.extend(name.clone().map(|n| Friend::Function((first.clone(), n))));
+        if function && depth == class.depth + 2 {
+            let is_instance = node.contains(" implicit_instantiation");
+            let name = if is_instance { instance_of(&without_tilde(&name)) } else { without_tilde(&name) };
+            class.parts.friends.push(Friend::Function((first.clone(), name)));
         }
         if depth != class.depth + 1 || words.contains(&"implicit") {
             return;
@@ -222,7 +227,8 @@ impl Tree {
             "FriendDecl" if last_name(quoted).is_some() => {
                 // With its full name last, as in `'class B':'n::B'`.
                 let full = node.rsplit('\'').nth(1).unwrap_or_default();
-                class.parts.friends.push(Friend::Class(self.scopes.name_type(full)));
+                let name = self.scopes.name_type(full);
+                class.parts.friends.push(Friend::Class { name, is_special: full.contains('<') });
             }
             "FieldDecl" if class.private => {
                 let Some(name) = name else { return };
@@ -234,7 +240,7 @@ impl Tree {
             _ if function => {
                 let ends = node.rsplit('\'').next().unwrap_or_default().split(' ').collect::<Vec<_>>();
                 let settled = ["default", "delete", "pure"].iter().any(|w| ends.contains(w));
-                let name = name.unwrap_or_default().replace('~', "");
+                let name = without_tilde(&name);
                 if !settled || (kind == "CXXDestructorDecl" && ends.contains(&"pure")) {
                     class.parts.own.push((first, format!("{}::{name}", class.name)));
                 }
@@ -254,19 +260,6 @@ impl Tree {
                 outer.parts.own.extend(class.parts.own.iter().cloned());
             }
             self.done.push(class);
-        }
-    }
-
-    /// Clang names a file only where it differs from the last one it named.
-    fn follow_file(&mut self, node: &str) {
-        let Some((_, places)) = node.split_once(" <") else { return };
-        for place in places.split(' ').take(4) {
-            let mut parts = place.trim_matches(['<', '>', ',']).rsplitn(3, ':');
-            let (Some(column), Some(line), Some(file)) = (parts.next(), parts.next(), parts.next()) else { continue };
-            let number = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
-            if number(column) && number(line) && file != "line" && file != self.file {
-                self.file = file.to_owned();
-            }
         }
     }
 

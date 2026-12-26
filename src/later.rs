@@ -8,7 +8,7 @@ use std::collections::HashSet;
 struct Function<'a> {
     before: &'a str,
     name: String,
-    parameters: Vec<&'a str>,
+    parameters: Vec<(&'a str, String)>,
 }
 
 impl<'a> Function<'a> {
@@ -28,7 +28,11 @@ impl<'a> Function<'a> {
             let start = head.rfind("operator").unwrap_or(head.len() - word.len());
             let name = head[start..].split_whitespace().collect();
             let inside = &text[at + 1..at + closing(&text[at..], '(', ')')?];
-            return Some(Self { before: &text[..start], name, parameters: split(inside).map(type_name).collect() });
+            return Some(Self {
+                before: &text[..start],
+                name,
+                parameters: split(inside).map(|p| (type_name(p), marks(p))).collect(),
+            });
         }
     }
 
@@ -51,6 +55,40 @@ fn type_name(parameters: &str) -> &str {
     }
 }
 
+/// `*&` in `Flag<N*>* const& f = &x`.
+fn marks(parameter: &str) -> String {
+    let mut depth = 0;
+    let declared = parameter.chars().take_while(|c| *c != '=').filter(|c| {
+        depth += i32::from(*c == '<') - i32::from(*c == '>');
+        depth == 0 && matches!(c, '*' | '&' | '[' | '(')
+    });
+    declared.collect()
+}
+
+/// Whether a template only takes some types, as in `template <C T>` or with `requires`.
+fn is_constrained(whole: &str) -> bool {
+    let list = whole.strip_prefix("template").map(str::trim_start).unwrap_or_default();
+    let list = closing(list, '<', '>').map_or("", |end| &list[1..end]);
+    let any = |p: &str| {
+        let kind = first_word(p.trim_start());
+        !matches!(
+            kind,
+            "" | "class"
+                | "typename"
+                | "template"
+                | "auto"
+                | "int"
+                | "unsigned"
+                | "bool"
+                | "char"
+                | "long"
+                | "std"
+                | "size_t"
+        )
+    };
+    words(whole).any(|w| w == "requires" || w.starts_with("enable_if")) || split(list).any(any)
+}
+
 /// `int a` and `T<b, c> d` in `int a, T<b, c> d`.
 fn split(parameters: &str) -> impl Iterator<Item = &str> {
     let mut depth = 0;
@@ -69,7 +107,7 @@ struct Place<'a> {
 }
 
 /// A function that no friend can define again where it is declared in the same way.
-type Declared<'a> = (Vec<&'a str>, String, Vec<&'a str>, bool);
+type Declared<'a> = (Vec<&'a str>, String, Vec<(&'a str, String)>, bool);
 
 /// Whether a friend is declared whose body can change what a constant expression or a concept says. A template can add
 /// that body from anywhere, even from within a function, and the question is not asked again for those.
@@ -95,6 +133,7 @@ pub fn are_defined_later(preprocessed: &str) -> bool {
             && words(f.before).next().is_some()
             && !f.has_scope()
             && !f.before.contains('=')
+            && !is_constrained(whole)
         {
             outside.insert((place.namespaces.clone(), f.name, f.parameters, is_template));
         }
@@ -181,6 +220,9 @@ mod tests {
         }
         for other in [
             "inline int get(Flag<7>, int);",
+            "template <int N> auto get(Flag<N>*) { return N; }",
+            "template <int N> requires (N > 100) auto get(Flag<N>) { return N; }",
+            "template <Small N> auto get(Flag<N>) { return N; }",
             "constexpr int get(Flag<7>);",
             "namespace m { template <int N> struct Flag; template <int N> int get(Flag<N>); }",
         ] {
@@ -194,7 +236,6 @@ mod tests {
         for same in [
             "namespace n { struct T { friend __attribute__((const)) constexpr int f(const T&); }; } namespace n { __attribute__((x)) constexpr int f(const n::T& t) { } }",
             "struct T { friend constexpr bool operator ==(T, T); }; constexpr bool operator== (T a, T b) { return 1; }",
-            "struct T { friend constexpr int f(T); }; template <class U = int> requires (C<U>) constexpr int f(T) { return 1; }",
         ] {
             assert!(!later(same), "{same}");
         }

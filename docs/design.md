@@ -42,7 +42,12 @@ been fine, but there is no cheap way to tell.
 `-Wunused-private-field` (part of `-Wall`) would be lost. The background build lists those fields from Clang's syntax
 tree. If a source defines the last missing functions of such a class, and it is not plain from the text that it uses the
 field, a second Clang reads the source and prints the class, which shows what is used. If the field is not, the source
-compiles normally. See `src/fields.rs`, `src/completes.rs` and `src/copies.rs`.
+compiles normally. If the class befriends a template instance, Clang is also asked whether that is complete, as it does
+not warn before. See `src/fields.rs`, `src/instances.rs`, `src/completes.rs` and `src/copies.rs`.
+
+**Constants defined later.** If a header has `extern const int kMax;` and an inline function copies it into a local
+constant, Clang notes that the value was unknown there. A precompiled header forgets that, and unoptimized code comes
+out differently once the source defines `kMax`. Such a source is compiled normally. See `src/constants.rs`.
 
 **New files.** warmcc records where a new file would change what an `#include` or `__has_include` finds, and looks there
 before each reuse. It also compares everything on disk at the start and end of the background build. Headers that ask
@@ -141,8 +146,8 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
   `-fdebug-macro` and a few other flags turn warmcc off: see `src/args.rs`.
 - A source that mentions a macro its headers mark with `#pragma clang deprecated` or `final` compiles normally. If only
   a header included later uses the macro, its warning is lost.
-- A private field that becomes unused gets no warning if the class's functions are defined by a macro or through another
-  name for the class.
+- A private field that becomes unused gets no warning if the class's functions are defined through another name for the
+  class, or by a macro that does not get the class as an argument.
 - If headers ask a concept about a type in an unnamed namespace, `-Wunused-function` can word its warning about a function
   for that type in another way.
 - With UndefinedBehaviorSanitizer and headers found through a relative path, or with both `-flto` and `-g`, most results

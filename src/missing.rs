@@ -2,7 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-/// Stands for something that a source may bring in a way that is not known here.
+/// Stands for something that a source may bring in a way that is not known here. A name can follow, of a template that
+/// clang can fill in for any use.
 pub const UNKNOWN: &str = "?";
 
 /// Which functions and classes are defined. Each has one address for every time that it is declared.
@@ -12,6 +13,8 @@ pub struct Definitions {
     defined: HashSet<String>,
     /// Address and full name of each class that is declared somewhere without its definition.
     classes: HashSet<(String, String)>,
+    /// Full names of class templates that clang has filled in for some type.
+    instances: HashSet<String>,
 }
 
 impl Definitions {
@@ -34,6 +37,10 @@ impl Definitions {
         self.classes.insert((first.to_owned(), full_name));
     }
 
+    pub fn add_instance(&mut self, full_name: String) {
+        self.instances.insert(full_name);
+    }
+
     pub fn define(&mut self, first: &str) {
         self.defined.insert(first.to_owned());
     }
@@ -44,8 +51,12 @@ pub type Part = (String, String);
 
 pub enum Friend {
     Function(Part),
-    /// With its full name, if clang tells.
-    Class(String),
+    Class {
+        /// The full one, if clang tells.
+        name: String,
+        /// Such as `Access<A>`, which clang can fill in for any use.
+        is_special: bool,
+    },
 }
 
 #[derive(Default)]
@@ -84,18 +95,20 @@ impl Parts {
 }
 
 fn missing_for(friend: &Friend, class: &str, all: &[&Parts], definitions: &Definitions) -> Vec<String> {
-    let name = match friend {
+    let (name, is_special) = match friend {
         Friend::Function((address, name)) => {
             return if definitions.defined.contains(address) { Vec::new() } else { vec![name.clone()] };
         }
-        Friend::Class(name) => look_up(name, class, all, definitions),
+        Friend::Class { name, is_special } => (look_up(name, class, all, definitions), *is_special),
     };
     // More than one can have the name, such as specializations. Only what all of them lack is sure to be needed.
     let undefined = definitions.classes.iter().filter(|(a, n)| *n == name && !definitions.defined.contains(a));
-    let undefined = undefined.map(|_| vec![plus(&name)]);
+    let whole = || vec![if is_special { instance_of(&name) } else { plus(&name) }];
+    let instance = definitions.instances.get(&name).filter(|_| is_special);
+    let undefined = undefined.map(|_| whole()).chain(instance.map(|_| whole()));
     let mut same = all.iter().filter(|c| c.full_name == name).peekable();
     if same.peek().is_none() {
-        return vec![plus(&name)];
+        return whole();
     }
     let lacking = same.map(|c| c.own_missing(all, definitions)).filter(|missing| !missing.is_empty());
     let mut lacking = undefined.chain(lacking);
@@ -104,6 +117,10 @@ fn missing_for(friend: &Friend, class: &str, all: &[&Parts], definitions: &Defin
         common.retain(|name| other.contains(name));
     }
     if common.is_empty() { vec![UNKNOWN.to_owned()] } else { common }
+}
+
+pub fn instance_of(full_name: &str) -> String {
+    format!("{UNKNOWN}{}", full_name.rsplit("::").next().unwrap_or_default())
 }
 
 fn plus(full_name: &str) -> String {

@@ -21,6 +21,17 @@ impl<'a> Macro<'a> {
             rest.strip_prefix('(').and_then(|r| r.split_once(')')).map_or((None, rest), |(p, b)| (Some(p), b));
         Some(Self { name, parameter: parameter.map(str::trim), body: body.trim() })
     }
+
+    /// Whether it may define a function of a class that it is given, as in `#define GET(C) int C::get() {`.
+    pub fn defines_members(&self) -> bool {
+        let given = |scope: &str| {
+            let class = scope.trim_end().rsplit(|c| !is_word(c)).next().unwrap_or_default();
+            !class.is_empty() && self.parameter.is_some_and(|p| p.split(',').any(|p| p.trim() == class))
+        };
+        let mut scopes: Vec<_> = self.body.split("::").collect();
+        scopes.pop();
+        self.body.contains(['{', '=']) && scopes.into_iter().any(given)
+    }
 }
 
 pub fn directive(line: &str) -> &str {
