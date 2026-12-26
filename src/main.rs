@@ -8,6 +8,7 @@ mod cache;
 mod check;
 mod child;
 mod clauses;
+mod codegen;
 mod completes;
 mod constants;
 mod copies;

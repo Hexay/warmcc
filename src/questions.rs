@@ -27,10 +27,14 @@ impl<'a> Macro<'a> {
     /// Whether it may define a function of a class that it is given, as in `#define GET(C) int C::get() {`.
     pub fn defines_members(&self) -> bool {
         let is_given = |class: &str| self.parameter.is_some_and(|p| p.split(',').any(|p| p.trim() == class));
-        placed_words(self.body).any(|(before, _, after)| {
-            let scope = before.trim_end_matches('~').trim_end().strip_suffix("::");
-            scope.is_some_and(|s| is_given(last_word(s.trim_end()))) && may_be_function_body(after)
-        })
+        // The name can be put together, as in `C::get##N() {`, or follow the macro.
+        let body = self.body.replace("##", "");
+        let ends_in_scope = body.trim_end().strip_suffix("::").is_some_and(|s| is_given(last_word(s.trim_end())));
+        ends_in_scope
+            || placed_words(&body).any(|(before, _, after)| {
+                let scope = before.trim_end_matches('~').trim_end().strip_suffix("::");
+                scope.is_some_and(|s| is_given(last_word(s.trim_end()))) && may_be_function_body(after)
+            })
     }
 }
 

@@ -39,6 +39,8 @@ fn constants_that_the_source_defines_change_functions_of_headers() {
         inline bool full(int n) { const int max = kMax; return n >= max; }\nconstexpr int twice(int);\ninline int four() { const int n = twice(2); return n; }\n";
     let p = project("constant", &["-std=c++17"], header);
     p.warm_up();
+    p.body("bool k(int a) { return full(a) || a == kMax; }");
+    assert_warm(&p, "use");
     for body in [
         "const int kMax = 4; bool k(int a) { return full(a); }",
         "const int Pool::kSize{4}; bool k(Pool& p) { return p.full(); }",
@@ -47,8 +49,6 @@ fn constants_that_the_source_defines_change_functions_of_headers() {
         p.body(body);
         assert_eq!(assert_same(&p).1, "defines a constant that headers use", "{body}");
     }
-    p.body("bool k(int a) { return full(a) || a == kMax; }");
-    assert_warm(&p, "use");
 }
 
 #[test]

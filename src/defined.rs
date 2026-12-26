@@ -21,6 +21,9 @@ pub struct Defined<'a> {
     scoped: HashSet<String>,
     functions: HashSet<String>,
     classes: HashSet<&'a str>,
+    /// Whether a macro stands for a class, as in `SELF::f() {`, and for its constructor, as in `SELF::SELF() {`.
+    names_by_macro: bool,
+    constructs_by_macro: bool,
     /// Given to a macro that may define any function of a class.
     made: HashSet<&'a str>,
 }
@@ -33,8 +36,12 @@ impl<'a> Defined<'a> {
         let names: HashSet<_> = wanted.iter().map(|part| last_name(part)).collect();
         let [mut scoped, mut functions] = [HashSet::new(), HashSet::new()];
         let [mut all, mut classes] = [HashSet::new(), HashSet::new()];
+        let (mut names_by_macro, mut constructs_by_macro) = (false, false);
         for (before, word, after) in placed_words(text) {
             all.insert(word);
+            if macros.contains(word) && before.trim_end_matches('~').trim_end().ends_with("::") {
+                constructs_by_macro |= may_be_function_body(after);
+            }
             let name = if word == "operator" { operator_name(after) } else { word.to_owned() };
             if !names.contains(&*name) {
                 continue;
@@ -51,13 +58,14 @@ impl<'a> Defined<'a> {
             }
             if may_be_function_body(if word == "operator" { after_operator(after) } else { after }) {
                 let before = before.strip_suffix('~').map_or(before, str::trim_end);
-                if before.ends_with("::") {
+                if let Some(scope) = before.strip_suffix("::") {
+                    names_by_macro |= macros.contains(last_word(scope.trim_end()));
                     scoped.insert(name.clone());
                 }
                 functions.insert(name);
             }
         }
-        Self { words: all, scoped, functions, classes, made }
+        Self { words: all, scoped, functions, classes, names_by_macro, constructs_by_macro, made }
     }
 
     pub fn has(&self, part: &str) -> bool {
@@ -65,7 +73,11 @@ impl<'a> Defined<'a> {
         match part.rsplit_once("::") {
             _ if part.starts_with(UNKNOWN) => true,
             _ if part.starts_with('+') => self.classes.contains(name),
-            Some((class, _)) => self.made.contains(class) || (self.words.contains(class) && self.scoped.contains(name)),
+            Some((class, _)) => {
+                let is_named = self.names_by_macro || self.words.contains(class);
+                let is_constructed = self.constructs_by_macro && class == name;
+                self.made.contains(class) || is_constructed || (is_named && self.scoped.contains(name))
+            }
             None => self.functions.contains(name),
         }
     }
@@ -150,6 +162,8 @@ mod tests {
             ("SELF A(int) {}", "A::A"),
             ("DECL(A) { int x; };", "+A"),
             ("GET(A)", "A::f"),
+            ("SELF::SELF() {}", "A::A"),
+            ("int SELF::f() {}", "A::f"),
             ("S& operator<<(S& s, A) {}", "operator<<"),
             ("S& ::n::operator << (S& s, A) {}", "operator<<"),
             ("void swap(A& a, A& b) {}", "swap"),
@@ -165,6 +179,7 @@ mod tests {
         for (text, part) in [
             ("int g(A& a) { A b; return a.f(); }", "A::f"),
             ("int B::f() { return 1; }", "A::f"),
+            ("int B::f() { return SPACE::g(1); }", "A::f"),
             ("int (A::*p)() = &A::f;", "A::f"),
             ("Out* o;", "+Out"),
             ("{ std::swap(a, b); return std::swap(a, b) + swap(a, b); }", "swap"),

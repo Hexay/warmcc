@@ -1,185 +1,159 @@
-//! Constants that headers use before they are defined, as in `extern const int kMax;`.
+//! Constants that headers read before they are defined, as in `extern const int kMax;`.
 //!
-//! Clang remembers for each local constant in a function whether its value was known when it read it. A precompiled header
-//! forgets that. If the source then defines `kMax`, unoptimized code comes out differently.
+//! Clang remembers for each constant in a function whether its value was known when it read it. A precompiled header
+//! forgets that. If the source then defines `kMax`, unoptimized code comes out differently. See also `codegen`.
 
+use crate::codegen::{symbol, unescaped};
 use crate::declarations::{own_text, words};
 use crate::defined::may_be_function_body;
 use crate::uses::{follows_type, placed_words};
-use std::collections::{HashMap, HashSet};
+use crate::{bitcode, symbols};
+use std::collections::HashSet;
 use std::path::Path;
 use std::{fs, io};
 
 const FILE: &str = "constants";
 const DEFINES_CONSTANT: &str = "defines a constant that headers use";
 
-/// Saves the names of these constants, and of `constexpr` functions without a body.
-pub fn save(dir: &Path, preprocessed: &str) -> io::Result<()> {
-    let mut names: Vec<_> = undefined(&own_text(preprocessed)).into_iter().collect();
-    names.sort_unstable();
-    fs::write(dir.join(FILE), names.join("\n"))
-}
-
-pub fn check(dir: &Path, text: &str) -> Result<(), &'static str> {
-    let names = fs::read_to_string(dir.join(FILE)).map_err(|_| "cache cleared")?;
-    let names: HashSet<_> = names.lines().collect();
-    let defines = !names.is_empty()
-        && placed_words(text).any(|(before, word, after)| names.contains(word) && may_be_defined(before, after));
-    if defines { Err(DEFINES_CONSTANT) } else { Ok(()) }
-}
-
-fn undefined(text: &str) -> HashSet<String> {
-    let mut declared: HashMap<&str, i32> = HashMap::new();
-    let mut read = HashSet::new();
-    let (mut start, mut constant) = (0, vec![false]);
-    for (at, c) in text.char_indices().filter(|(_, c)| matches!(c, '{' | '}' | ';')) {
-        let head = &text[start..at];
-        start = at + 1;
-        let names = if c == ';' { names_without_value(head) } else { Vec::new() };
-        if names.is_empty() {
-            let is_inside = constant.last() == Some(&true);
-            let matters = |before: &str| is_inside || (declares_constant(before) && before.contains(['=', '(']));
-            // Not the name of a parameter.
-            let reads = |before: &str| matters(before) && !follows_type(before);
-            read.extend(placed_words(head).filter(|(before, ..)| reads(before)).map(|(_, w, _)| w));
-        }
-        for name in names {
-            *declared.entry(name).or_default() += 1;
-        }
-        match c {
-            '{' => constant.push(constant.last() == Some(&true) || opens_constant(head)),
-            '}' if constant.len() > 1 => drop(constant.pop()),
-            _ => {}
-        }
-    }
-    for (before, word, after) in placed_words(text) {
-        if let Some(count) = declared.get_mut(word) {
-            *count -= i32::from(may_be_function_body(after) || (after.starts_with(['=', '{']) && follows_type(before)));
-        }
-    }
-    let is_left = |(name, left): &(&str, i32)| *left > 0 && read.contains(name);
-    declared.into_iter().filter(is_left).map(|(name, _)| name.to_owned()).collect()
-}
-
-/// Whether clang may ask for the value of what is declared here: a constant or a reference.
-fn declares_constant(text: &str) -> bool {
-    words(text).any(|w| matches!(w, "const" | "constexpr" | "constinit" | "thread_local"))
-        || text.split_once('=').is_some_and(|(declared, _)| declared.contains('&'))
-}
-
-/// Whether the braces after `head` are the body of a `constexpr` function or the value of a constant.
-fn opens_constant(head: &str) -> bool {
-    let is_type = words(head).any(|w| matches!(w, "class" | "struct" | "union" | "enum" | "namespace"));
-    words(head).any(|w| w == "constexpr" || w == "consteval")
-        || (!head.contains('(') && !is_type && declares_constant(head))
-}
-
-/// `a` and `b` in `extern const int a, b[2]`, or `f` in `constexpr int f(int)`.
-fn names_without_value(head: &str) -> Vec<&str> {
-    let has = |word: &str| words(head).any(|w| w == word);
-    if (has("constexpr") || has("consteval")) && !head.contains('=') && !has("if") {
-        let is_function =
-            |before: &str, word: &str, after: &str| after.starts_with('(') && follows_type(before) && !is_no_name(word);
-        let mut functions = placed_words(head).filter(|(before, word, after)| is_function(before, word, after));
-        return functions.next().map(|(_, word, _)| word).into_iter().collect();
-    }
-    let is_constant = (has("extern") && (has("const") || head.contains('&'))) || (has("static") && has("const"));
-    let head = after_attributes(head);
-    if !is_constant || head.contains(['=', '(']) {
-        return Vec::new();
-    }
-    // Clang never reads the value of a constant whose class is one of these.
-    let is_object = |before: &str| before.ends_with('>') || before.ends_with("string");
-    let is_outside = |before: &str| before.matches('<').count() == before.matches('>').count();
-    let is_name = |before: &str, word: &str, after: &str| {
-        (after.is_empty() || after.starts_with([',', '[']))
-            && is_outside(before)
-            && !is_object(before)
-            && !is_no_name(word)
+/// Saves the symbols of these constants, and the names of `constexpr` functions without a body. Takes the `code` that
+/// clang writes for all functions of the headers.
+pub fn save(dir: &Path, preprocessed: &str, code: &str) -> io::Result<()> {
+    let text = own_text(preprocessed);
+    // Clang does not say so of a constant with a class.
+    let objects: HashSet<_> = text.split([';', '{', '}']).filter_map(constant_object).collect();
+    let is_constant = |line: &str| {
+        line.contains(" constant ") || symbol(line).and_then(last_name).is_some_and(|name| objects.contains(name))
     };
-    let names = placed_words(head).filter(|(before, word, after)| is_name(before, word, after));
-    names.map(|(_, word, _)| word).collect()
+    // Not the tables that clang makes for a class.
+    let is_table = |name: &str| ["_ZTV", "_ZTI", "_ZTS", "_ZTT"].iter().any(|t| name.starts_with(t));
+    let constants = code.lines().filter(|l| l.starts_with('@') && l.contains(" external ") && is_constant(l));
+    let missing: Vec<_> = code.lines().filter(|l| l.starts_with("declare ")).filter_map(symbol).collect();
+    let is_missing = |name: &&str| missing.iter().any(|m| function_name(m) == Some(name));
+    let functions: HashSet<_> = text.split([';', '{', '}']).filter_map(constant_function).filter(is_missing).collect();
+    let lines = constants.filter_map(symbol).filter(|s| !is_table(s)).map(|s| format!("variable {}\n", unescaped(s)));
+    let lines: String = lines.chain(functions.iter().map(|f| format!("function {f}\n"))).collect();
+    fs::write(dir.join(FILE), lines)
 }
 
-/// What follows the last `__attribute__((...))`, or stands before one at the end.
-fn after_attributes(head: &str) -> &str {
-    let Some((before, rest)) = head.rsplit_once("__attribute__") else { return head };
-    let after = rest.rsplit_once("))").map_or("", |(_, after)| after).trim();
-    if after.is_empty() { after_attributes(before.trim_end()) } else { after }
+/// Takes the rest of the source and the object that came out.
+pub fn check(dir: &Path, text: &str, object: &Path) -> Result<(), &'static str> {
+    let saved = fs::read_to_string(dir.join(FILE)).map_err(|_| "cache cleared")?;
+    let of = |kind: &str| saved.lines().filter_map(|l| l.strip_prefix(kind)).collect::<HashSet<_>>();
+    let (variables, functions) = (of("variable "), of("function "));
+    let inline: HashSet<_> = variables.iter().filter_map(|v| last_name(v)).collect();
+    let is_defined = (!functions.is_empty() || !inline.is_empty())
+        && placed_words(text).any(|(before, word, after)| {
+            (functions.contains(word) && may_be_function_body(after) && is_constant(before))
+                || (inline.contains(word) && is_inline(before))
+        });
+    if is_defined || (!variables.is_empty() && defines_one(object, &variables)) {
+        return Err(DEFINES_CONSTANT);
+    }
+    Ok(())
 }
 
-fn is_no_name(word: &str) -> bool {
-    matches!(word, "const" | "extern" | "decltype" | "alignas" | "noexcept" | "requires" | "explicit" | "operator")
-        || word.starts_with("__")
+fn defines_one(object: &Path, variables: &HashSet<&str>) -> bool {
+    let Ok(object) = fs::read(object) else { return true };
+    // A name on macOS starts with one more `_`.
+    let is_one = |name: &[u8]| {
+        let name = std::str::from_utf8(name).unwrap_or_default();
+        variables.contains(name) || name.strip_prefix('_').is_some_and(|n| variables.contains(n))
+    };
+    if let Some(all) = bitcode::symbols(&object) {
+        return all.iter().any(|s| !s.is_undefined && is_one(s.name));
+    }
+    match symbols::defined(&object) {
+        Some(names) => names.into_iter().any(is_one),
+        None => variables.iter().any(|v| crate::check::contains(&object, v)),
+    }
 }
 
-/// Whether a name may be defined here. Too often is fine.
-fn may_be_defined(before: &str, after: &str) -> bool {
-    let has_value = after.starts_with(['=', '{']) && !after.starts_with("==");
-    // The second one in `const int a = 1, b = 2;`.
-    (has_value && before.ends_with(',')) || ((has_value || after.starts_with(['(', '[', ';'])) && follows_type(before))
+/// Whether a function is declared `constexpr` before its name, perhaps by a macro.
+fn is_constant(before: &str) -> bool {
+    let is_macro =
+        |w: &str| w.len() > 1 && !w.contains(|c: char| c.is_ascii_lowercase()) && !w.starts_with(char::is_numeric);
+    words(before.rsplit([';', '{', '}']).next().unwrap_or_default())
+        .any(|w| matches!(w, "constexpr" | "consteval") || is_macro(w))
 }
+
+/// Clang may leave out the symbol of an inline variable.
+fn is_inline(before: &str) -> bool {
+    words(before.rsplit([';', '{', '}']).next().unwrap_or_default()).any(|w| w == "inline")
+}
+
+/// `f` in `_ZN1A1fE3Foo`, and `A` in `_ZN1AC1Ei`.
+fn function_name(symbol: &str) -> Option<&str> {
+    let Some(rest) = symbol.strip_prefix("_Z") else { return Some(symbol) };
+    let rest = rest.strip_prefix('N').map_or(rest, |inner| inner.trim_start_matches(['K', 'V', 'R', 'O']));
+    let mut rest = rest.strip_prefix("St").unwrap_or(rest);
+    let mut last = None;
+    while let digits @ 1.. = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len() {
+        let end = digits.checked_add(rest[..digits].parse().ok()?)?;
+        last = rest.get(digits..end);
+        rest = rest.get(end..)?;
+    }
+    last
+}
+
+/// `kMax` in `_ZN4Pool4kMaxE`.
+fn last_name(symbol: &str) -> Option<&str> {
+    let Some(mut rest) = symbol.strip_prefix("_Z") else { return Some(symbol) };
+    let mut last = None;
+    while let Some(at) = rest.find(|c: char| c.is_ascii_digit()) {
+        let digits = rest[at..].len() - rest[at..].trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let name = at + digits;
+        let len: usize = rest[at..name].parse().ok()?;
+        last = rest.get(name..name.checked_add(len)?);
+        rest = rest.get(name + len..)?;
+    }
+    last
+}
+
+/// `kSize` in `extern const Size kSize`. Not if clang never reads its value.
+fn constant_object(head: &str) -> Option<&str> {
+    let has = |word: &str| words(head).any(|w| w == word);
+    if !has("const") || !(has("extern") || has("static")) || head.contains(['(', '=']) {
+        return None;
+    }
+    let (before, name, _) = placed_words(head).last()?;
+    (!before.ends_with('>') && !before.ends_with("string")).then_some(name)
+}
+
+/// `f` in `constexpr int f(int)`.
+fn constant_function(head: &str) -> Option<&str> {
+    let has = |word: &str| words(head).any(|w| w == word);
+    if !head.contains("const") || !(has("constexpr") || has("consteval")) || head.contains('=') || has("if") {
+        return None;
+    }
+    let is_name = |before: &str, word: &str, after: &str| {
+        after.starts_with('(') && follows_type(before) && !NO_NAMES.contains(&word) && !word.starts_with("__")
+    };
+    placed_words(head).find(|(before, word, after)| is_name(before, word, after)).map(|(_, word, _)| word)
+}
+
+const NO_NAMES: [&str; 6] = ["decltype", "alignas", "noexcept", "requires", "explicit", "operator"];
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn finds_constants_without_a_value() {
-        let list = |text: &str| {
-            let mut names: Vec<_> = undefined(text).into_iter().collect();
-            names.sort_unstable();
-            names.join(" ")
-        };
-        let used = "inline int f() { const int n = a + b + c(1); return n; }";
-        assert_eq!(list(&format!("extern const int a, b[2]; constexpr int c(int); {used}")), "a b c");
-        assert_eq!(list(&format!("class A {{ public: static const int a; }}; extern int& b; {used}")), "a b");
-        assert_eq!(
-            list(&format!("extern int a; static const int b = 2; constexpr int c(int) {{ return 1; }} {used}")),
-            ""
-        );
-        assert_eq!(list("struct A { constexpr int c(int) const; }; constexpr int A::c(int) const { return 1; }"), "");
-        assert_eq!(list("extern const int a;"), "");
-        let read = "int f() { const int n = a + b; return n; }";
-        assert_eq!(list(&format!("extern const int a __attribute__((x)); extern const map<char, b> c; {read}")), "a");
-        assert_eq!(
-            list(&format!("__attribute__((x)) static int g(int a, const T& c); extern const string b; {read}")),
-            ""
-        );
-        for harmless in
-            ["int f() { return a; }", "void f(const int& a) { g(a); }", "const int& f() const { return a; }"]
+    fn reads_names() {
+        assert_eq!(last_name("_ZN4Pool4kMaxE"), Some("kMax"));
+        assert_eq!(last_name("kMax"), Some("kMax"));
+        for (symbol, name) in
+            [("_Z5twicei", "twice"), ("_ZNK1A1fE3Foo", "f"), ("_ZN1n1PC2Ei", "P"), ("_ZNSt1xIiE1yEv", "x")]
         {
-            assert_eq!(list(&format!("extern const int a; {harmless}")), "", "{harmless}");
+            assert_eq!(function_name(symbol), Some(name));
         }
-        assert_eq!(list("constexpr int f() { if constexpr (a) g(b); return a + b; }"), "");
-        for read in
-            ["int f() { const int n{a}; }", "constexpr int f() { if (1) { return a; } }", "int f() { int& r = a; }"]
-        {
-            assert_eq!(list(&format!("extern const int a; {read}")), "a", "{read}");
+        assert_eq!(constant_object("extern const Size kSize"), Some("kSize"));
+        for other in ["extern Log log", "extern const std::string name", "extern const map<int, int> all"] {
+            assert_eq!(constant_object(other), None, "{other}");
         }
-    }
-
-    #[test]
-    fn finds_their_definitions() {
-        let defines = |text: &str| placed_words(text).any(|(b, w, a)| w == "a" && may_be_defined(b, a));
-        for text in [
-            "const int a = 4;",
-            "const int N::A<B>::a{4};",
-            "int& a(b);",
-            "const int b = 1, a = 2;",
-            "constexpr int a(int x) { return x; }",
-        ] {
-            assert!(defines(text), "{text}");
-        }
-        for text in [
-            "int k() { return a; }",
-            "x = a;",
-            "f(a, 1); g(b, a);",
-            "void f(Type a, int b, Type a) {}",
-            "if (a == 1) x = a(2);",
-            "p->a = 1; N::a;",
-        ] {
-            assert!(!defines(text), "{text}");
+        assert_eq!(constant_function("constexpr int f(int)"), Some("f"));
+        assert_eq!(constant_function("class P { public: constexpr explicit P(int)"), Some("P"));
+        for other in ["if constexpr (a) g(b)", "constexpr int a = f(1)", "int f(int)", "return f(1)"] {
+            assert_eq!(constant_function(other), None, "{other}");
         }
     }
 }

@@ -49,6 +49,11 @@ not warn before. See `src/fields.rs`, `src/instances.rs`, `src/completes.rs` and
 constant, Clang notes that the value was unknown there. A precompiled header forgets that, and unoptimized code comes
 out differently once the source defines `kMax`. Such a source is compiled normally. See `src/constants.rs`.
 
+**Code of inline functions.** The same happens inside headers: in `static const int n = limit();`, `limit()` may get its
+body only further down. One object would then set `n` when the program runs and another expect it to be set already,
+which can crash. So the background build has Clang write every inline function of the headers, with and without the
+precompiled header, and refuses headers for which the code differs. See `src/codegen.rs`.
+
 **New files.** warmcc records where a new file would change what an `#include` or `__has_include` finds, and looks there
 before each reuse. It also compares everything on disk at the start and end of the background build. Headers that ask
 about a file name warmcc cannot work out are refused.
@@ -137,6 +142,8 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 - With `-g`, headers beside the source can be listed under another directory entry. Clang builds that record their
   command line, such as Debian's Clang 18, record warmcc's extra arguments too.
 - Compiler-made names of file-local lambdas can be numbered differently.
+- A `static` function in a header, or one in an unnamed namespace, can get other code that does the same if it copies a
+  constant whose value is only known further down.
 - With UndefinedBehaviorSanitizer, Clang 23 stores some type names twice, and fewer of them with warmcc. The program does
   the same; `tools/same_ir.py` shows this.
 - Quoted source lines in messages have fewer colours. Some warnings about templates, such as `-Wunsafe-buffer-usage`,

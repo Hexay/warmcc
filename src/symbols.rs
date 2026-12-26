@@ -1,11 +1,19 @@
-//! The symbols that an object file needs from elsewhere: little-endian ELF and 64-bit Mach-O.
+//! The symbols that an object file has, or needs from elsewhere: little-endian ELF and 64-bit Mach-O.
 
 /// `None` for any other format.
 pub fn undefined(object: &[u8]) -> Option<Vec<&[u8]>> {
+    names(object, true)
+}
+
+pub fn defined(object: &[u8]) -> Option<Vec<&[u8]>> {
+    names(object, false)
+}
+
+fn names(object: &[u8], missing: bool) -> Option<Vec<&[u8]>> {
     match object.get(..6)? {
-        [0x7f, b'E', b'L', b'F', 2, 1] => elf(object, &ELF64),
-        [0x7f, b'E', b'L', b'F', 1, 1] => elf(object, &ELF32),
-        [0xcf, 0xfa, 0xed, 0xfe, ..] => mach_o(object),
+        [0x7f, b'E', b'L', b'F', 2, 1] => elf(object, &ELF64, missing),
+        [0x7f, b'E', b'L', b'F', 1, 1] => elf(object, &ELF32, missing),
+        [0xcf, 0xfa, 0xed, 0xfe, ..] => mach_o(object, missing),
         _ => None,
     }
 }
@@ -57,7 +65,7 @@ fn name(strings: &[u8], at: usize) -> Option<&[u8]> {
     strings.get(at..)?.split(|b| *b == 0).next().filter(|n| !n.is_empty())
 }
 
-fn elf<'a>(object: &'a [u8], kind: &Elf) -> Option<Vec<&'a [u8]>> {
+fn elf<'a>(object: &'a [u8], kind: &Elf, missing: bool) -> Option<Vec<&'a [u8]>> {
     const SYMBOL_TABLE: usize = 2;
     let headers = number(object, kind.headers, kind.word)?;
     let header = |i: usize| part(object, headers.checked_add(i.checked_mul(kind.header_size)?)?, kind.header_size);
@@ -71,11 +79,11 @@ fn elf<'a>(object: &'a [u8], kind: &Elf) -> Option<Vec<&'a [u8]>> {
     let table = (0..count).map_while(header).find(|h| number(h, 4, 4) == Some(SYMBOL_TABLE))?;
     let strings = contents(header(number(table, kind.link, 4)?)?)?;
     let symbols = contents(table)?.chunks_exact(kind.symbol_size);
-    let missing = symbols.filter(|s| number(s, kind.symbol_section, 2) == Some(0));
-    Some(missing.filter_map(|s| name(strings, number(s, 0, 4)?)).collect())
+    let wanted = symbols.filter(|s| (number(s, kind.symbol_section, 2) == Some(0)) == missing);
+    Some(wanted.filter_map(|s| name(strings, number(s, 0, 4)?)).collect())
 }
 
-fn mach_o(object: &[u8]) -> Option<Vec<&[u8]>> {
+fn mach_o(object: &[u8], missing: bool) -> Option<Vec<&[u8]>> {
     const SYMBOL: usize = 16;
     const SYMBOL_TABLE: usize = 2;
     const KIND: u8 = 0x0e;
@@ -86,8 +94,9 @@ fn mach_o(object: &[u8]) -> Option<Vec<&[u8]>> {
             let symbols = part(object, field(0)?, field(1)?.checked_mul(SYMBOL)?)?;
             let strings = part(object, field(2)?, field(3)?)?;
             // One with a value is a common variable.
-            let missing = symbols.as_chunks::<SYMBOL>().0.iter().filter(|s| s[4] & KIND == 0 && s[8..] == [0; 8]);
-            return Some(missing.filter_map(|s| name(strings, number(s, 0, 4)?)).collect());
+            let is_missing = |s: &[u8; SYMBOL]| s[4] & KIND == 0 && s[8..] == [0; 8];
+            let wanted = symbols.as_chunks::<SYMBOL>().0.iter().filter(|s| is_missing(s) == missing);
+            return Some(wanted.filter_map(|s| name(strings, number(s, 0, 4)?)).collect());
         }
         at = at.checked_add(number(object, at + 4, 4)?)?;
     }
@@ -110,6 +119,7 @@ mod tests {
         for cut in 0..object.len() {
             undefined(&object[..cut]);
         }
+        assert!(defined(&object).unwrap().iter().any(|n| n.ends_with(b"here")));
         undefined(&object).unwrap().into_iter().map(|n| String::from_utf8_lossy(n).into_owned()).collect()
     }
 

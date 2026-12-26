@@ -2,6 +2,7 @@
 
 use crate::questions::Macro;
 use crate::text::{first_word, is_word};
+use crate::uses::{last_word, placed_words};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Harmless, or saved by clang in the precompiled header.
@@ -82,10 +83,21 @@ pub fn allocates_by_type(preprocessed: &str) -> bool {
 
 /// Whether a function contains assembly. With `-flto` clang writes down where that is, which differs.
 pub fn has_assembly(preprocessed: &str) -> bool {
-    crate::uses::placed_words(preprocessed).any(|(before, word, after)| {
-        matches!(word, "asm" | "__asm" | "__asm__")
-            && (before.is_empty() || before.ends_with([';', '{', '}', ')', ':']) || before.ends_with("else"))
-            && (after.starts_with(['v', '_', 'i', 'g']) || before.ends_with(['{', ';', '}']))
+    let text: String = preprocessed.lines().filter(|l| !l.starts_with("# ")).flat_map(|l| [l, "\n"]).collect();
+    placed_words(&text).filter(|(_, word, _)| matches!(*word, "asm" | "__asm" | "__asm__")).any(|(before, _, after)| {
+        // After a declaration it gives the symbol: `int f() asm("g");`.
+        let declares = before.ends_with(is_word) && !matches!(last_word(before), "else" | "do");
+        let follows_condition = || {
+            let mut depth = 0;
+            let open = before.char_indices().rev().take(4000).find(|(_, c)| {
+                depth += i32::from(*c == ')') - i32::from(*c == '(');
+                depth == 0
+            });
+            open.is_none_or(|(at, _)| {
+                matches!(last_word(before[..at].trim_end()), "if" | "while" | "for" | "switch" | "constexpr")
+            })
+        };
+        !after.starts_with('(') || !(declares || (before.ends_with(')') && !follows_condition()))
     })
 }
 
@@ -144,6 +156,27 @@ pub fn marked_macros(header: &str, names: &mut BTreeSet<String>) -> bool {
 mod tests {
     use super::*;
     use crate::text::normalised;
+
+    #[test]
+    fn tells_assembly_from_symbols() {
+        for text in [
+            "void f() { asm(\"nop\"); }",
+            "if (b) asm(\"nop\");",
+            "do asm goto(\"\"); while (0);",
+            "{ __asm__ __volatile__(\"\"); }",
+            "x: asm(\"nop\");",
+        ] {
+            assert!(has_assembly(text), "{text}");
+        }
+        for text in [
+            "int f(int) asm(\"g\");",
+            "int f()\n# 3 \"a.h\"\n __asm__(\"\" \"g\");",
+            "extern int x __asm(\"y\");",
+            "int f() noexcept (true) asm(\"g\");",
+        ] {
+            assert!(!has_assembly(text), "{text}");
+        }
+    }
 
     #[test]
     fn accepts_balanced_scopes_only() {

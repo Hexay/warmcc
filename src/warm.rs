@@ -28,7 +28,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 33;
+const FORMAT: u32 = 34;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -191,7 +191,6 @@ impl Job {
         let mut fields = if includes_more { None } else { ask_fields(&[])? };
         let befriended = fs::read_to_string(dir.join("friends")).map_err(|_| "cache cleared")?;
         check_text(&self.text_after(entry, &[]), &befriended)?;
-        crate::constants::check(dir, &self.text_after(entry, &[]))?;
         let columns = messages::columns(&self.compile.shared);
         if columns.is_some_and(|c| messages::reach(&saved_warnings, c)) {
             return Err("header warnings need wrapping");
@@ -233,7 +232,6 @@ impl Job {
             let text = self.text_after(entry, &others);
             let project: Vec<_> = others.iter().filter(|p| !is_system(p)).cloned().collect();
             check_text(&self.text_after(entry, &project), &befriended)?;
-            crate::constants::check(dir, &self.text_after(entry, &project))?;
             if marked.lines().any(|name| text.contains(name)) {
                 return Err(MARKED_NAME);
             }
@@ -244,6 +242,7 @@ impl Job {
         if fields.is_some_and(|asked| !asked.all_used().unwrap_or(false)) {
             return Err(UNUSED_FIELD);
         }
+        crate::constants::check(dir, &self.text_after(entry, &others), &self.compile.object)?;
         if paths.mistake_any(&others) {
             return Err("a header name starts with another");
         }

@@ -7,7 +7,7 @@ use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::{is_word, normalised};
 use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{args, attributes, child, completes, constants, deps, emitted, later, pragmas, search};
+use crate::{args, attributes, child, completes, deps, emitted, later, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -56,15 +56,17 @@ impl Job {
             && !pragmas::allocates_by_type(&text)
             && !(self.compile.shared.iter().any(|f| f.starts_with("-flto")) && pragmas::has_assembly(&text))
             && !later::are_defined_later(&text)
+            // Clang 21 forgets it.
+            && !contains(text.as_bytes(), "coro_await_elidable")
             && self.names_can_be_kept(dir, &text)?
-            && self.precompile(dir, preamble)?
+            && self.precompile(dir, preamble, &[])?
             && self.behaves_the_same(dir, len)?
+            && self.functions_are_kept(dir, preamble, &text)?
             && self.syntax_is_kept(dir, preamble, &text, &paths)?
             && self.answers_are_kept(dir, len, &text)?
             && self.sections_are_kept(dir, &text)?
             && self.marks_are_kept(dir, preamble, &text, &paths)?;
         emitted::save(dir, &text)?;
-        constants::save(dir, &text)?;
         let plan = self.plan().filter(|p| !p.hides_flags(&self.compile.shared));
         // A file that came or went meanwhile may have been seen by some of these steps only.
         if !inputs.headers.iter().all(Header::is_fresh) {
@@ -85,7 +87,7 @@ impl Job {
 
     /// Clang must believe the preamble lies beside the source, or it would look for headers in the wrong place, and
     /// that it is the source, for `__BASE_FILE__` and messages. An overlay does the first and `#line` the second.
-    fn precompile(&self, dir: &Path, preamble: &[u8]) -> io::Result<bool> {
+    pub fn precompile(&self, dir: &Path, preamble: &[u8], more: &[&str]) -> io::Result<bool> {
         let source = self.compile.source.to_str().ok_or_else(|| io::Error::other("non-UTF-8 path"))?;
         let text = dir.join("p.hpp");
         let preamble = preamble.strip_prefix(BYTE_ORDER_MARK).unwrap_or(preamble);
@@ -103,7 +105,7 @@ impl Job {
         let mut c = self.clang();
         c.args(self.forced_includes()).args(["-Qunused-arguments", "-fcolor-diagnostics", "-fmessage-length=0"]);
         c.args(instantiates_early().then_some("-fpch-instantiate-templates"));
-        c.arg("-ivfsoverlay").arg(overlay);
+        c.args(more).arg("-ivfsoverlay").arg(overlay);
         c.args(["-x", "c++-header", "-o"]).arg(dir.join("p.pch")).arg(&self.compile.source);
         // The driver rejects an input that only the overlay has, so take its command and change the input.
         let command = Plan::ask(&mut c).and_then(|p| p.with_input(source, &name));

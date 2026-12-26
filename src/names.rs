@@ -51,7 +51,7 @@ fn at_risk(object: &[u8]) -> impl Iterator<Item = &[u8]> {
 
 /// True for a written scope (`sr`), a lambda that other files can see (`EUl`), and anything else declared inside a
 /// function (`Z` after another capital) if there is an ABI tag (`B` and a length). A tag alone is common and harmless.
-fn depends_on_order(name: &[u8]) -> bool {
+pub fn depends_on_order(name: &[u8]) -> bool {
     let has = |test: fn(&[u8]) -> bool| name.windows(3).any(test);
     let scope = |w: &[u8]| w.starts_with(b"sr") && (w[2].is_ascii_digit() || w[2].is_ascii_uppercase());
     let tag = |w: &[u8]| w[0] == b'B' && w[1].is_ascii_digit();
