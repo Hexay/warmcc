@@ -24,6 +24,8 @@ mod immediate;
 mod inputs;
 mod instances;
 mod instrument;
+mod lambdas;
+mod late;
 mod later;
 mod messages;
 mod missing;

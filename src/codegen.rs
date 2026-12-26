@@ -6,9 +6,9 @@
 //! clang writes all of them.
 
 use crate::check::if_ok;
-use crate::constants;
 use crate::names::depends_on_order;
 use crate::warm::{Job, warm_flags};
+use crate::{constants, lambdas};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -16,6 +16,9 @@ use std::{fs, io};
 
 /// These look at how large a class is, which is not known yet where `-femit-all-decls` writes a function.
 const NO_SIZES: &str = "-fno-sanitize=object-size,alignment";
+
+/// Clang writes a function that must be inlined only where it is called, so it would not be compared.
+const NOT_ONLY_INLINE: [&str; 2] = ["-Dalways_inline=noinline", "-D__always_inline__=__noinline__"];
 
 /// Leaves out what depends on the order in which clang writes functions. Not `-w`: clang also reads initializers to find
 /// something to warn about.
@@ -36,6 +39,9 @@ const FLAGS: [&str; 12] = [
 
 impl Job {
     pub fn functions_are_kept(&self, dir: &Path, preamble: &[u8], preprocessed: &str) -> io::Result<bool> {
+        if lambdas::have_late_constants(preprocessed) || self.values_come_later(dir, preprocessed)? {
+            return Ok(false);
+        }
         let all = dir.join("all");
         fs::create_dir_all(&all)?;
         fs::copy(dir.join("paths"), all.join("paths"))?;
@@ -52,6 +58,7 @@ impl Job {
             "-Xclang",
             "-fpch-instantiate-templates",
         ];
+        let flags: Vec<_> = flags.into_iter().chain(NOT_ONLY_INLINE).collect();
         if !self.precompile(&all, preamble, &flags)? {
             return Ok(false);
         }
@@ -71,7 +78,12 @@ impl Job {
         loop {
             let mut clang = self.clang();
             clang.args(self.forced_includes()).args(["-Xclang", "-femit-all-decls", "-x", "c++"]).args(&left_out);
-            let out = clang.args(self.in_place_of_source(probe)).args(FLAGS).args(["-o", "-"]).output()?;
+            let out = clang
+                .args(self.in_place_of_source(probe))
+                .args(NOT_ONLY_INLINE)
+                .args(FLAGS)
+                .args(["-o", "-"])
+                .output()?;
             let guard = broken_header(&String::from_utf8_lossy(&out.stderr)).and_then(|path| guard(&path));
             let guard = guard.map(|name| format!("-D{name}")).filter(|g| !left_out.contains(g));
             match guard {
@@ -106,7 +118,8 @@ fn read(code: &str) -> HashMap<&str, Vec<String>> {
         } else if let Some((_, body)) = &mut function {
             body.push(normalised(line));
         } else if line.starts_with("define ") {
-            function = symbol(line).map(|name| (name, Vec::new()));
+            let is_shared = !line.starts_with("define internal ");
+            function = symbol(line).filter(|_| is_shared).map(|name| (name, Vec::new()));
         } else if let Some(name) = symbol(line).filter(|n| line.starts_with('@') && n.starts_with("_Z")) {
             all.insert(name, vec![line.contains(" constant ").to_string()]);
         }
@@ -114,9 +127,11 @@ fn read(code: &str) -> HashMap<&str, Vec<String>> {
     all
 }
 
-/// One that only one side has does not count: clang only writes unused functions that other files can see.
+/// The precompiled header does not write each function. That one lacks does not count, unless it has a static variable:
+/// then both objects must agree on who sets it.
 fn are_same(cold: &HashMap<&str, Vec<String>>, warm: &HashMap<&str, Vec<String>>) -> bool {
-    cold.iter().all(|(name, code)| warm.get(name).is_none_or(|other| code == other))
+    let has_static = |code: &[String]| code.iter().any(|line| line.contains("@_ZZ"));
+    cold.iter().all(|(name, code)| warm.get(name).map_or_else(|| !has_static(code), |other| code == other))
 }
 
 /// The first `@name` or `@"name"`, where another alphabet is written as `\C3\A4`.

@@ -223,7 +223,7 @@ impl Job {
         self.clang_with(self.compile.shared.iter())
     }
 
-    fn clang_with<'a>(&self, flags: impl Iterator<Item = &'a String>) -> Command {
+    pub fn clang_with<'a>(&self, flags: impl Iterator<Item = &'a String>) -> Command {
         let mut c = Command::new(&self.compile.compiler);
         c.args(flags).stdin(Stdio::null());
         c

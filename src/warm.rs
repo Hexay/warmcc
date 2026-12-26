@@ -28,7 +28,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 34;
+const FORMAT: u32 = 35;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",

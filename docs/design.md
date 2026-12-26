@@ -45,14 +45,17 @@ field, a second Clang reads the source and prints the class, which shows what is
 compiles normally. If the class befriends a template instance, Clang is also asked whether that is complete, as it does
 not warn before. See `src/fields.rs`, `src/instances.rs`, `src/completes.rs` and `src/copies.rs`.
 
-**Constants defined later.** If a header has `extern const int kMax;` and an inline function copies it into a local
-constant, Clang notes that the value was unknown there. A precompiled header forgets that, and unoptimized code comes
-out differently once the source defines `kMax`. Such a source is compiled normally. See `src/constants.rs`.
+**Constants whose value is known later.** Clang notes for each constant in a function, such as `const int n = kMax;` or
+`static const int n = limit();`, whether its value was known when it read it. `kMax` or the body of `limit()` may only
+come further down, in another header or in the source. A precompiled header forgets the note. One object would then set
+`n` when the program runs and another expect it to be set already, which can crash. So:
 
-**Code of inline functions.** The same happens inside headers: in `static const int n = limit();`, `limit()` may get its
-body only further down. One object would then set `n` when the program runs and another expect it to be set already,
-which can crash. So the background build has Clang write every inline function of the headers, with and without the
-precompiled header, and refuses headers for which the code differs. See `src/codegen.rs`.
+- The background build has Clang write every function of the headers, with and without the precompiled header, and
+  refuses headers for which the code differs. See `src/codegen.rs`.
+- Headers that use a `constexpr` function without a body are refused. Clang's own warnings name those. See `src/late.rs`.
+- If the source defines a constant that the headers read, it is compiled normally. See `src/constants.rs`.
+- Clang writes a lambda only where it is called, so headers with such a `static` constant in a lambda are refused. See
+  `src/lambdas.rs`.
 
 **New files.** warmcc records where a new file would change what an `#include` or `__has_include` finds, and looks there
 before each reuse. It also compares everything on disk at the start and end of the background build. Headers that ask
@@ -142,7 +145,7 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 - With `-g`, headers beside the source can be listed under another directory entry. Clang builds that record their
   command line, such as Debian's Clang 18, record warmcc's extra arguments too.
 - Compiler-made names of file-local lambdas can be numbered differently.
-- A `static` function in a header, or one in an unnamed namespace, can get other code that does the same if it copies a
+- In unoptimized builds, a lambda or a `static` function in a header can get other code that does the same if it copies a
   constant whose value is only known further down.
 - With UndefinedBehaviorSanitizer, Clang 23 stores some type names twice, and fewer of them with warmcc. The program does
   the same; `tools/same_ir.py` shows this.

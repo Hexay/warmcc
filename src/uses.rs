@@ -126,29 +126,6 @@ fn is_statement(word: &str) -> bool {
     matches!(word, "" | "for" | "if" | "while" | "switch")
 }
 
-/// Whether a name follows a type, perhaps with a scope between them, as in `const int n::A<B>::x`.
-pub fn follows_type(before: &str) -> bool {
-    let mut before = before;
-    while let Some(scope) = before.strip_suffix("::") {
-        let is_global = scope.ends_with(char::is_whitespace);
-        before = scope.trim_end();
-        if is_global {
-            break;
-        }
-        if before.ends_with('>') {
-            let mut depth = 0;
-            let start = before.char_indices().rev().take(1000).find(|(_, c)| {
-                depth += i32::from(*c == '>') - i32::from(*c == '<');
-                depth == 0
-            });
-            before = start.map_or("", |(at, _)| before[..at].trim_end());
-        }
-        before = before.trim_end_matches(is_word).trim_end();
-    }
-    before.ends_with(['&', '*', '>']) && !before.ends_with("->")
-        || (before.ends_with(is_word) && !is_no_type(last_word(before)))
-}
-
 pub fn last_word(text: &str) -> &str {
     text.rsplit(|c| !is_word(c)).next().unwrap_or_default()
 }
