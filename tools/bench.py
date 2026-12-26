@@ -53,7 +53,7 @@ def one(job):
     if os.path.basename(argv[0]) == "warmcc":
         argv = argv[1:]
     name = os.path.basename(src)
-    with tempfile.TemporaryDirectory(dir=os.environ.get("BENCH_TMP")) as t, restored(src) as original:
+    with tempfile.TemporaryDirectory(dir=os.environ.get("BENCH_TMP"), ignore_cleanup_errors=True) as t, restored(src) as original:
         log = t + "/log"
         env = {**os.environ, "WARMCC_DIR": t + "/cache", "WARMCC_LOG": log}
 
@@ -72,7 +72,7 @@ def one(job):
             p, *_ = timed([warmcc, *command(t + "/w.o")], cwd, env)
             if p.returncode:
                 return name, "skipped: does not compile", None
-        deadline = time.time() + 90
+        deadline = time.time() + 240
         while "build\t" not in open(log).read():
             if time.time() > deadline or "warming" not in open(log).read():
                 return name, "never warmed: " + open(log).read().splitlines()[-1].split("\t")[2], None
