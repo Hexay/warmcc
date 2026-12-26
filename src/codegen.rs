@@ -14,9 +14,13 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::{fs, io};
 
+/// These look at how large a class is, which is not known yet where `-femit-all-decls` writes a function.
+const NO_SIZES: &str = "-fno-sanitize=object-size,alignment";
+
 /// Leaves out what depends on the order in which clang writes functions. Not `-w`: clang also reads initializers to find
 /// something to warn about.
-const FLAGS: [&str; 11] = [
+const FLAGS: [&str; 12] = [
+    NO_SIZES,
     "-Wno-error",
     "-fno-color-diagnostics",
     "-g0",
@@ -38,6 +42,7 @@ impl Job {
         let run = |c: &mut Command| c.args(FLAGS).args(["-o", "-"]).output().and_then(if_ok);
         let Some(cold) = self.all_functions(&dir.join("probe.cc"))? else { return Ok(false) };
         let flags = [
+            NO_SIZES,
             "-Wno-error",
             "-g0",
             "-fno-lto",
