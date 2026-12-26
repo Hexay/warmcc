@@ -102,7 +102,7 @@ fn constants_of_the_source_work_together() {
 fn bitcode_and_unoptimised_objects_work_together() {
     let macros = "#define constant inline const\nstruct Lim { static const int kMax; };\n";
     let late = "constant int Lim::kMax = 100;\n";
-    for (name, flags) in [("plain", ["-O0", "-g"]), ("lto", ["-O2", "-flto"])] {
+    for (name, flags) in [("plain", ["-O0", "-fPIC"]), ("lto", ["-O2", "-flto"])] {
         assert_works(name, &flags, &format!("{macros}{}", get("Lim::kMax")), late);
     }
 }
