@@ -100,7 +100,8 @@ fn mach_o(object: &[u8], missing: bool) -> Option<Vec<&[u8]>> {
         }
         at = at.checked_add(number(object, at + 4, 4)?)?;
     }
-    None
+    // Clang writes no table if it would be empty.
+    Some(Vec::new())
 }
 
 #[cfg(test)]
@@ -126,6 +127,13 @@ mod tests {
     #[test]
     fn finds_what_this_system_compiles() {
         assert_eq!(compiled("own", &[]), [if cfg!(target_os = "macos") { "_gone" } else { "gone" }]);
+    }
+
+    #[test]
+    fn a_mac_object_may_have_no_symbols() {
+        let object = [&[0xcf, 0xfa, 0xed, 0xfe], [0; 28].as_slice()].concat();
+        assert_eq!(undefined(&object), Some(Vec::new()));
+        assert_eq!(undefined(&object[..18]), None);
     }
 
     #[test]

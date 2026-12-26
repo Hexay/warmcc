@@ -93,10 +93,11 @@ pub fn differ(saved: &[u8], fresh: &[u8]) -> bool {
 /// Whether the first message is about text up to `end`, the first word after the preamble. Clang reads that far before
 /// it is done with the last function of the headers, and warns about it first.
 pub fn begin_early(saved: &[u8], fresh: &[u8], source: &str, end: (usize, usize)) -> bool {
-    if saved.is_empty() {
+    let [saved, fresh] = [saved, &fresh[about_unused_arguments(fresh)..]].map(|t| &t[about_the_command(t).0..]);
+    if split_count(saved).0.is_empty() {
         return false;
     }
-    let fresh = without_colour(&fresh[about_unused_arguments(fresh)..]);
+    let fresh = without_colour(split_count(fresh).0);
     let text = String::from_utf8_lossy(&fresh);
     let Some(place) = text.strip_prefix(source) else { return !text.is_empty() };
     let place = place.split(": ").next().unwrap_or(place);
@@ -207,6 +208,11 @@ mod tests {
         }
         assert!(!early("a.cc:6:28: warning: x") && !early("a.cc:7: warning: x") && !early(""));
         assert!(!begin_early(b"", b"a.cc:6:18: warning: x", "a.cc", (6, 26)));
+        let command = "warning: unsafe directory\n";
+        assert!(!early(command) && !early(&format!("{command}a.cc:7:1: warning: x")));
+        assert!(early(&format!("{command}a.cc:6:1: warning: x")));
+        let alone = format!("{command}1 warning generated.\n");
+        assert!(!begin_early(alone.as_bytes(), b"a.cc:6:18: warning: x", "a.cc", (6, 26)));
         assert!(early("\x1b[1ma.cc:6:18: \x1b[0mwarning: x"));
     }
 
