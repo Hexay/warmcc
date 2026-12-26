@@ -177,7 +177,7 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
         history::record(Some(cache), "warm", "", &job.compile.source, started.elapsed());
         return ExitCode::SUCCESS;
     };
-    let is_new = why == warm::NEW_NAMES || why == preset::NEW_VALUES;
+    let is_new = why == warm::NEW_NAMES || why == preset::NEW_VARIABLES;
     let (warm_names, warm_values) =
         if is_new { (names::in_object(object, None), preset::in_object(object)) } else { (None, None) };
     let discarded = deps::stamp(object) != before;

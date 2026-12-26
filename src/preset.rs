@@ -1,15 +1,15 @@
-//! Variables that an object shares with others and whose value it already holds.
+//! Variables that an object shares with others, and who sets them.
 //!
 //! Clang may only find out from a precompiled header what `static const int n = limit();` is. An object with that value
 //! does not fit together with one that sets `n` when the program runs: see `codegen`. No reading of the headers finds
-//! every such constant. So here a warm object may only hold values that a normal compile with the same headers has
-//! shown to be there from the start.
+//! every such variable. So here a warm object may only hold what a normal compile with the same headers has shown: for
+//! each variable the same kind of content, and a guard or none.
 
 use crate::cache::Cache;
 use crate::check::if_ok;
 use crate::codegen::{symbol, unescaped};
 use crate::names::Names;
-use crate::symbols::Place;
+use crate::symbols::Content;
 use crate::warm::Job;
 use crate::{bitcode, globals, symbols};
 use std::collections::HashSet;
@@ -20,33 +20,35 @@ use std::{fs, io};
 const FILE: &str = "preset";
 
 /// Why a warm compile was thrown away although it worked.
-pub const NEW_VALUES: &str = "new variables with a value";
+pub const NEW_VARIABLES: &str = "new shared variables";
 
 /// `None` if there is no such file, or its format is not understood.
 pub fn in_object(path: &Path) -> Option<Names> {
     // Reading a pipe would never end.
     fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
     let object = fs::read(path).ok()?;
-    let found: Vec<(&[u8], Option<Place>)> = match bitcode::unwrapped(&object) {
-        Some(bitcode) => globals::shared(bitcode)?.into_iter().map(|(name, place)| (name, Some(place))).collect(),
+    let found: Vec<(&[u8], Option<Content>)> = match bitcode::unwrapped(&object) {
+        Some(bitcode) => globals::shared(bitcode)?.into_iter().map(|(name, content)| (name, Some(content))).collect(),
         None => symbols::all(&object)?.into_iter().map(|s| (s.name, s.shared)).collect(),
     };
     // On macOS each name starts with one more `_`.
     let extra: &[u8] = if object.starts_with(&symbols::MACH_O) { b"_" } else { b"" };
     let found: Vec<_> =
-        found.into_iter().map(|(name, place)| (name.strip_prefix(extra).unwrap_or(name), place)).collect();
-    Some(values(&found))
+        found.into_iter().map(|(name, content)| (name.strip_prefix(extra).unwrap_or(name), content)).collect();
+    Some(states(&found))
 }
 
-fn values(found: &[(&[u8], Option<Place>)]) -> Names {
-    // The program sets a variable that has a guard.
-    let guards: HashSet<_> = found.iter().filter_map(|(name, _)| name.strip_prefix(b"_ZGV")).collect();
+fn states(found: &[(&[u8], Option<Content>)]) -> Names {
+    // In its own storage, a thread-local variable and its guard have this in front.
+    let inner = |name: &'_ [u8]| name.strip_prefix(b"__emutls_v.").map_or(0, |_| b"__emutls_v.".len());
+    let guards: HashSet<_> = found.iter().filter_map(|(name, _)| name[inner(name)..].strip_prefix(b"_ZGV")).collect();
     let has_guard = |name: &[u8]| match name.strip_prefix(b"_Z") {
         Some(rest) => guards.contains(rest),
         None => guards.contains([name.len().to_string().as_bytes(), name].concat().as_slice()),
     };
-    let shared = found.iter().filter_map(|(name, place)| Some((*name, (*place)?)));
-    shared.filter(|(name, _)| !is_made_by_clang(name) && !has_guard(name)).map(hashed).collect()
+    let shared = found.iter().filter_map(|(name, content)| Some((*name, (*content)?)));
+    let shared = shared.filter(|(name, _)| !is_made_by_clang(name));
+    shared.map(|(name, content)| hashed(&(name, content, has_guard(&name[inner(name)..])))).collect()
 }
 
 /// Guards, and what goes with a class or exceptions.
@@ -54,9 +56,9 @@ fn is_made_by_clang(name: &[u8]) -> bool {
     ["_ZGV", "_ZTV", "_ZTI", "_ZTS", "_ZTT", "_ZTC", "DW.ref."].iter().any(|t| name.starts_with(t.as_bytes()))
 }
 
-fn hashed(variable: (&[u8], Place)) -> u64 {
+fn hashed(state: &impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
-    variable.hash(&mut h);
+    state.hash(&mut h);
     h.finish()
 }
 
@@ -70,7 +72,7 @@ pub fn check(cache: &Cache, dir: &Path, object: &Path) -> Result<(), &'static st
     let first = read(dir);
     let more = key(dir).map(|key| cache.known_names(key)).unwrap_or_default();
     let are_known = found.iter().all(|v| first.contains(v) || more.contains(v));
-    are_known.then_some(()).ok_or(NEW_VALUES)
+    are_known.then_some(()).ok_or(NEW_VARIABLES)
 }
 
 /// Takes what a normal compile with the headers of `dir` showed.
@@ -86,12 +88,18 @@ pub fn save(dir: &Path, code: &str) -> io::Result<()> {
     let read = |line: &str| {
         let is_shared = line.contains(" linkonce_odr ") || line.contains(" weak_odr ");
         let kind = line.split(' ').find(|w| matches!(*w, "constant" | "global"))?;
-        let place = if kind == "constant" { Place::ReadOnly } else { Place::Writable };
-        Some((unescaped(symbol(line)?), is_shared.then_some(place)))
+        let value = line.split(", comdat").next()?.split(", align").next()?;
+        let is_zero = [" zeroinitializer", " 0", " null", " false", " undef"].iter().any(|z| value.ends_with(z));
+        let content = match kind {
+            "constant" => Content::Fixed,
+            _ if is_zero => Content::Zero,
+            _ => Content::Value,
+        };
+        Some((unescaped(symbol(line)?), is_shared.then_some(content)))
     };
     let found: Vec<_> = variables.filter_map(read).collect();
-    let found: Vec<_> = found.iter().map(|(name, place)| (name.as_bytes(), *place)).collect();
-    write(dir, &values(&found))
+    let found: Vec<_> = found.iter().map(|(name, content)| (name.as_bytes(), *content)).collect();
+    write(dir, &states(&found))
 }
 
 fn read(dir: &Path) -> Names {
@@ -129,24 +137,34 @@ mod tests {
     fn tells_early_values_from_late_ones() {
         let dir = std::env::temp_dir().join(format!("warmcc-preset-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let late = "constexpr int lim(); inline const int& a() { static const int n = LIM; return n; }\n\
-            inline int& b() { static int m = LIM; return m; } inline const int top = LIM; inline int other = LIM;\n\
-            struct V { virtual ~V() {} }; constexpr int lim() { return 100; }\n\
-            const void* all[] = {&a(), &b(), &top, &other, new V};";
-        for (name, value) in [("late", "lim()"), ("early", "100")] {
-            fs::write(dir.join(format!("{name}.cc")), late.replace("LIM", value)).unwrap();
-        }
+        let source = |early: &str, late: &str| {
+            format!(
+                "constexpr int lim();\n\
+                struct A {{ int v; constexpr A(int); constexpr ~A() {{}} }};\n\
+                struct B {{ int v; constexpr B(int); constexpr ~B() {{ if (v) gone(v); }} static void gone(int); }};\n{early}\
+                inline auto fixed = []() -> auto& {{ static const int n = lim(); return n; }};\n\
+                inline auto value = []() -> auto& {{ static int n = lim(); return n; }};\n\
+                inline auto zero = []() -> auto& {{ static A a{{0}}; return a; }};\n\
+                inline auto guarded = []() -> auto& {{ static B b{{100}}; return b; }};\n{late}\
+                const void* all[] = {{&fixed(), &value(), &zero(), &guarded()}};\n"
+            )
+        };
+        let bodies =
+            "constexpr int lim() { return 100; }\nconstexpr A::A(int v) : v(v) {}\nconstexpr B::B(int v) : v(v) {}\n";
+        fs::write(dir.join("early.cc"), source(bodies, "")).unwrap();
+        fs::write(dir.join("late.cc"), source("", bodies)).unwrap();
         for target in ["x86_64-linux-gnu", "i386-linux-gnu", "arm64-apple-macosx11"] {
             for more in ["-fPIC", "-O2", "-fdata-sections", "-flto", "-flto=thin"] {
                 let found = |name: &str| {
                     let (source, object) = (dir.join(format!("{name}.cc")), dir.join("a.o"));
                     let mut clang = Command::new("clang++");
-                    clang.args(["-target", target, "-std=c++17", more, "-c"]).arg(source).arg("-o").arg(&object);
+                    clang.args(["-target", target, "-std=c++20", more, "-c"]).arg(source).arg("-o").arg(&object);
                     assert!(clang.status().unwrap().success());
                     in_object(&object).unwrap()
                 };
                 let (late, early) = (found("late"), found("early"));
-                assert_eq!((early.len(), (&early - &late).len()), (4, 2), "{target} {more}");
+                // Only of the two classes does clang find out more if it comes early.
+                assert_eq!((late.len(), (&early - &late).len()), (early.len(), 2), "{target} {more}");
             }
         }
         fs::remove_dir_all(dir).unwrap();

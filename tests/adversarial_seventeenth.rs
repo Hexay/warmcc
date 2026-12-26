@@ -7,7 +7,7 @@ mod common;
 use common::{Project, assert_plain_and_same, project};
 use std::process::Command;
 
-const NEW_VALUES: &str = "new variables with a value";
+const NEW_VARIABLES: &str = "new shared variables";
 const LIM: &str = "constexpr int lim() { return 100; }\n";
 
 /// `inline const int& get(const int& a)`, which gives the smaller of `a` and `value`.
@@ -112,9 +112,9 @@ fn values_are_learned_from_a_normal_compile() {
     let header = "template <class T> const int& limit() { static const int n = sizeof(T); return n; }\n";
     let p = project("learned", &["-std=c++17"], header);
     p.warm_up();
-    assert_plain_and_same(&p, "const int& k() { return limit<char>(); }", NEW_VALUES);
+    assert_plain_and_same(&p, "const int& k() { return limit<char>(); }", NEW_VARIABLES);
     p.assert_warm_and_same("const int& k() { return limit<char>(); } int a;");
-    assert_plain_and_same(&p, "const int& k() { return limit<int>(); }", NEW_VALUES);
+    assert_plain_and_same(&p, "const int& k() { return limit<int>(); }", NEW_VARIABLES);
     p.assert_warm_and_same("const int& k() { return limit<char>(); } const int& l() { return limit<int>(); }");
 }
 

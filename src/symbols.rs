@@ -2,18 +2,19 @@
 
 pub const MACH_O: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
 
-/// Where a variable is whose value the object already holds.
+/// What an object holds for a variable.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum Place {
-    ReadOnly,
-    Writable,
+pub enum Content {
+    Fixed,
+    Value,
+    Zero,
 }
 
 pub struct Symbol<'a> {
     pub name: &'a [u8],
     pub is_undefined: bool,
-    /// For a variable that other objects may define too, unless it is where only zeroes are.
-    pub shared: Option<Place>,
+    /// For a variable that other objects may define too.
+    pub shared: Option<Content>,
 }
 
 /// `None` for any other format.
@@ -106,7 +107,7 @@ fn elf<'a>(object: &'a [u8], kind: &Elf) -> Option<Vec<Symbol<'a>>> {
     let table = of_type(SYMBOL_TABLE)?;
     let large = of_type(LARGE_NUMBERS).and_then(contents);
     let strings = contents(header(number(table, kind.link, 4)?)?)?;
-    let place = |section: usize| elf_place(header(section)?, section_names, kind);
+    let content = |section: usize| elf_content(header(section)?, section_names, kind);
     let read = |(i, s): (usize, &[u8])| {
         const WEAK: u8 = 2;
         const UNIQUE: u8 = 10;
@@ -115,22 +116,25 @@ fn elf<'a>(object: &'a [u8], kind: &Elf) -> Option<Vec<Symbol<'a>>> {
             n => n,
         };
         let is_shared = section != 0 && [WEAK, UNIQUE].contains(&(s[kind.symbol_kind] >> 4));
-        let shared = if is_shared { place(section) } else { None };
+        let shared = if is_shared { content(section) } else { None };
         Some(Symbol { name: name(strings, number(s, 0, 4)?)?, is_undefined: section == 0, shared })
     };
     Some(contents(table)?.chunks_exact(kind.symbol_size).enumerate().filter_map(read).collect())
 }
 
-fn elf_place(header: &[u8], names: &[u8], kind: &Elf) -> Option<Place> {
+fn elf_content(header: &[u8], names: &[u8], kind: &Elf) -> Option<Content> {
     const NO_CONTENTS: usize = 8;
     let flags = number(header, 8, kind.word)?;
     let (is_writable, is_code) = (flags & 1 != 0, flags & 4 != 0);
-    if is_code || number(header, 4, 4)? == NO_CONTENTS {
+    if is_code {
         return None;
+    }
+    if number(header, 4, 4)? == NO_CONTENTS {
+        return Some(Content::Zero);
     }
     // Written once, when the program is loaded.
     let is_fixed = name(names, number(header, 0, 4)?).is_some_and(|n| n.starts_with(b".data.rel.ro"));
-    Some(if is_writable && !is_fixed { Place::Writable } else { Place::ReadOnly })
+    Some(if is_writable && !is_fixed { Content::Value } else { Content::Fixed })
 }
 
 fn mach_o(object: &[u8]) -> Option<Vec<Symbol<'_>>> {
@@ -140,26 +144,34 @@ fn mach_o(object: &[u8]) -> Option<Vec<Symbol<'_>>> {
     const SECTION: usize = 80;
     const KIND: u8 = 0x0e;
     const WEAK: u8 = 0x80;
-    let (mut at, mut places) = (32, Vec::new());
+    let (mut at, mut sections) = (32, Vec::new());
     for _ in 0..number(object, 16, 4)? {
         let command = number(object, at, 4)?;
         if command == SEGMENT {
-            let sections = part(object, at + 72, number(object, at + 64, 4)?.checked_mul(SECTION)?)?;
-            places.extend(sections.as_chunks::<SECTION>().0.iter().map(mach_o_place));
+            let headers = part(object, at + 72, number(object, at + 64, 4)?.checked_mul(SECTION)?)?;
+            for header in headers.as_chunks::<SECTION>().0 {
+                sections.push(Section::read(object, header)?);
+            }
         }
         if command == SYMBOL_TABLE {
             let field = |i: usize| number(object, at + 8 + 4 * i, 4);
-            let symbols = part(object, field(0)?, field(1)?.checked_mul(SYMBOL)?)?;
+            let symbols = part(object, field(0)?, field(1)?.checked_mul(SYMBOL)?)?.as_chunks::<SYMBOL>().0;
             let strings = part(object, field(2)?, field(3)?)?;
+            let address = |s: &[u8]| number(s, 8, 8);
+            let mut starts: Vec<_> = symbols.iter().filter(|s| s[5] != 0).filter_map(|s| address(s)).collect();
+            starts.sort_unstable();
             let read = |s: &[u8; SYMBOL]| {
                 // One with a value is a common variable.
                 let is_undefined = s[4] & KIND == 0 && s[8..] == [0; 8];
-                let is_shared = !is_undefined && s[6] & WEAK != 0;
-                let place = || places.get(usize::from(s[5]).checked_sub(1)?).copied().flatten();
-                let shared = if is_shared { place() } else { None };
+                let content = || {
+                    let from = address(s)?;
+                    let to = starts.get(starts.partition_point(|start| *start <= from)).copied();
+                    sections.get(usize::from(s[5]).checked_sub(1)?)?.content(from, to.unwrap_or(usize::MAX))
+                };
+                let shared = if !is_undefined && s[6] & WEAK != 0 { content() } else { None };
                 Some(Symbol { name: name(strings, number(s, 0, 4)?)?, is_undefined, shared })
             };
-            return Some(symbols.as_chunks::<SYMBOL>().0.iter().filter_map(read).collect());
+            return Some(symbols.iter().filter_map(read).collect());
         }
         at = at.checked_add(number(object, at + 4, 4)?)?;
     }
@@ -167,15 +179,48 @@ fn mach_o(object: &[u8]) -> Option<Vec<Symbol<'_>>> {
     Some(Vec::new())
 }
 
-fn mach_o_place(section: &[u8; 80]) -> Option<Place> {
-    const IS_CODE: u8 = 0x80;
-    /// Ordinary, large and thread-local ones.
-    const ZEROES: [u8; 3] = [0x01, 0x0c, 0x12];
-    if section[67] & IS_CODE != 0 || ZEROES.contains(&section[64]) {
-        return None;
+/// Of a Mach-O file.
+struct Section<'a> {
+    /// `None` for code.
+    kind: Option<Content>,
+    address: usize,
+    bytes: &'a [u8],
+    /// Where the linker puts addresses.
+    patched: Vec<usize>,
+}
+
+impl<'a> Section<'a> {
+    fn read(object: &'a [u8], header: &[u8; 80]) -> Option<Self> {
+        const IS_CODE: u8 = 0x80;
+        /// Ordinary, large and thread-local ones.
+        const ZEROES: [u8; 3] = [0x01, 0x0c, 0x12];
+        let is_fixed = header[16..].starts_with(b"__TEXT\0") || header.starts_with(b"__const\0");
+        let kind = match header {
+            _ if header[67] & IS_CODE != 0 => None,
+            _ if ZEROES.contains(&header[64]) => Some(Content::Zero),
+            _ => Some(if is_fixed { Content::Fixed } else { Content::Value }),
+        };
+        let (mut bytes, mut patched) = (&object[..0], Vec::new());
+        if kind == Some(Content::Value) {
+            bytes = part(object, number(header, 48, 4)?, number(header, 40, 8)?)?;
+            let all = part(object, number(header, 56, 4)?, number(header, 60, 4)?.checked_mul(8)?)?;
+            patched = all.as_chunks::<8>().0.iter().filter_map(|r| number(r, 0, 4)).collect();
+            patched.sort_unstable();
+        }
+        Some(Self { kind, address: number(header, 32, 8)?, bytes, patched })
     }
-    let is_fixed = section[16..].starts_with(b"__TEXT\0") || section.starts_with(b"__const\0");
-    Some(if is_fixed { Place::ReadOnly } else { Place::Writable })
+
+    /// Of the variable between two addresses. Clang keeps shared ones that are zero with the others.
+    fn content(&self, from: usize, to: usize) -> Option<Content> {
+        if self.kind != Some(Content::Value) {
+            return self.kind;
+        }
+        let from = from.checked_sub(self.address)?;
+        let to = to.saturating_sub(self.address).min(self.bytes.len());
+        let is_patched = self.patched.get(self.patched.partition_point(|p| *p < from)).is_some_and(|p| *p < to);
+        let is_zero = !is_patched && self.bytes.get(from..to)?.iter().all(|b| *b == 0);
+        Some(if is_zero { Content::Zero } else { Content::Value })
+    }
 }
 
 #[cfg(test)]
@@ -211,20 +256,18 @@ mod tests {
 
     #[test]
     fn finds_where_variables_are() {
-        let source = "inline const int fixed = 4; inline int set = 5; inline int zero; inline const char* const name = \"a\";\n\
+        let source = "inline const int fixed = 4; inline int set = 5; inline int zero; inline int* address = &zero; inline const char* const name = \"a\";\n\
             int most(); inline const int late = most(); const int own = 6; int here() { return set; }\n\
-            const void* all[] = {&fixed, &set, &zero, &name, &late, &own};";
+            const void* all[] = {&fixed, &set, &zero, &address, &name, &late, &own};";
         for target in ["x86_64-linux-gnu", "i386-linux-gnu", "arm64-apple-macosx11"] {
             for flags in [["-O0", "-fPIC"], ["-O2", "-fdata-sections"]] {
                 let object = object_of("places", &[&["-target", target, "-std=c++17"], &flags[..]].concat(), source);
                 let found: Vec<_> =
                     all(&object).unwrap().into_iter().filter_map(|s| Some((s.name, s.shared?))).collect();
                 let find = |name: &str| found.iter().find(|(n, _)| n.ends_with(name.as_bytes())).map(|(_, p)| *p);
-                assert_eq!(["fixed", "name"].map(find), [Some(Place::ReadOnly); 2], "{target}");
-                assert_eq!(find("set"), Some(Place::Writable), "{target}");
-                // On macOS these are with the others.
-                let zeroes = if target.contains("linux") { None } else { Some(Place::Writable) };
-                assert_eq!(["zero", "late"].map(find), [zeroes; 2], "{target}");
+                assert_eq!(["fixed", "name"].map(find), [Some(Content::Fixed); 2], "{target}");
+                assert_eq!(["set", "address"].map(find), [Some(Content::Value); 2], "{target}");
+                assert_eq!(["zero", "late"].map(find), [Some(Content::Zero); 2], "{target}");
                 assert_eq!(["own", "herev"].map(find), [None; 2], "{target}");
             }
         }

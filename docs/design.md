@@ -56,11 +56,11 @@ come further down, in another header or in the source. A precompiled header forg
 - If the source defines a constant that the headers read, it is compiled normally. See `src/constants.rs`.
 - Clang writes a lambda only where it is called, so headers with such a `static` constant in a lambda are refused. See
   `src/lambdas.rs`.
-- No reading of the text finds every such constant, so the object decides in the end. A warm object may only hold values
-  of shared variables that a normal compile with the same headers has shown to be there from the start. The background
-  build does such a compile. If the source later brings in another such variable, for example by its first call of a
-  lambda with a `static const`, it is compiled normally once. If that shows that the program sets the variable, the
-  headers are not used again until one changes. See `src/preset.rs`.
+- No reading of the text finds every such variable, so the object decides in the end. For each variable that a warm object
+  shares with others, warmcc looks at whether it is read-only, has a value or is zero, and whether it has a guard. A
+  normal compile with the same headers must have shown exactly that. The background build does such a compile. If the
+  source later brings in another variable, for example by its first call of a lambda with a `static` one, it is compiled
+  normally once. If that shows something else, the headers are not used again until one changes. See `src/preset.rs`.
 
 **Places in bitcode.** With `-flto`, Clang writes down where assembly is, and where a function is called that has the
 attribute `error` or `warning`. After a precompiled header those numbers differ. So such headers are not reused, and a

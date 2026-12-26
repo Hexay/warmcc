@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 const RECENT: Duration = Duration::from_secs(4 * 3600);
 const ABANDONED: Duration = Duration::from_secs(30 * 24 * 3600);
+const END: &str = "end\n";
 const PARTS: [&str; 7] = ["entries", "pch", "last", "names", "slots", "compilers", "discarded"];
 
 fn older_than(path: &Path, age: Duration) -> bool {
@@ -94,7 +95,7 @@ impl Cache {
 
     pub fn load(&self, key: &str) -> Option<Entry> {
         let text = fs::read_to_string(self.root.join("entries").join(key)).ok()?;
-        let mut lines = text.lines();
+        let mut lines = text.strip_suffix(END)?.lines();
         let mut first = lines.next()?.splitn(3, '\t');
         let (len, plan, dir) = (first.next()?, first.next()?.to_owned(), first.next()?);
         let (preamble_len, dir) = (len.parse().ok()?, Some(dir).filter(|d| !d.is_empty()).map(PathBuf::from));
@@ -116,7 +117,7 @@ impl Cache {
             let kind = KINDS.iter().find(|(k, _)| *k == h.kind).map_or("", |(_, name)| name);
             text += &format!("{kind}\t{}\t{}\n", h.stamp.as_deref().unwrap_or(""), h.path);
         }
-        self.write("entries", key, &text)?;
+        self.write("entries", key, &(text + END))?;
         if let Some(old) = old.filter(|o| entry.dir.as_ref() != Some(o)) {
             let _ = fs::remove_dir_all(old);
         }

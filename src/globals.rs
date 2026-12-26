@@ -3,39 +3,72 @@
 //! See LLVM's `docs/BitCodeFormat.rst` and `llvm/Bitcode/LLVMBitCodes.h`.
 
 use crate::bitcode::{blocks, strings};
-use crate::symbols::{Place, part};
-use std::ops::RangeInclusive;
+use crate::symbols::{Content, part};
+use std::collections::HashMap;
 
 const MODULE: usize = 8;
+const CONSTANTS: usize = 11;
 
-/// The variables that other objects may define too, also those that start as zero. `None` if this is not understood.
-pub fn shared(bitcode: &[u8]) -> Option<Vec<(&[u8], Place)>> {
+/// The variables that other objects may define too. `None` if this is not understood.
+pub fn shared(bitcode: &[u8]) -> Option<Vec<(&[u8], Content)>> {
+    let names = strings(bitcode)?;
+    let mut found = Vec::new();
+    for (_, width, block) in blocks(bitcode)?.into_iter().filter(|(kind, ..)| *kind == MODULE) {
+        found.extend(shared_in_module(block, width, names)?);
+    }
+    Some(found)
+}
+
+fn shared_in_module<'a>(block: &[u8], width: usize, names: &'a [u8]) -> Option<Vec<(&'a [u8], Content)>> {
     const VERSION: u64 = 1;
     const VARIABLE: u64 = 7;
+    /// Functions, and other names for something.
+    const OTHERS: [u64; 4] = [8, 9, 14, 15];
     const NAMES_ARE_STRINGS: u64 = 2;
     const IS_CONSTANT: u64 = 1;
     /// Weak or link-once, now and as they were written long ago.
     const SHARED: [u64; 8] = [1, 4, 10, 11, 16, 17, 18, 19];
-    let names = strings(bitcode)?;
-    let mut found = Vec::new();
-    for (_, width, block) in blocks(bitcode)?.into_iter().filter(|(kind, ..)| *kind == MODULE) {
-        let mut has_version = false;
-        for record in records(block, width, VERSION..=VARIABLE)? {
-            match record[..] {
-                [VERSION, version, ..] => has_version = version == NAMES_ARE_STRINGS,
-                [VARIABLE, at, len, _, flags, value, linkage, ..] if has_version => {
-                    let name = part(names, usize::try_from(at).ok()?, usize::try_from(len).ok()?)?;
-                    let place = if flags & IS_CONSTANT != 0 { Place::ReadOnly } else { Place::Writable };
-                    if value != 0 && SHARED.contains(&linkage) {
-                        found.push((name, place));
-                    }
-                }
-                [VARIABLE, ..] => return None,
-                _ => {}
-            }
+    const TYPE: u64 = 1;
+    const NULL: u64 = 2;
+    let (mut has_version, mut values, mut found) = (false, 0, Vec::new());
+    let inner = read(block, width, &[], |record| match *record {
+        [VERSION, version, ..] => {
+            has_version = version == NAMES_ARE_STRINGS;
+            Some(())
         }
+        [VARIABLE, at, len, _, flags, value, linkage, ..] if has_version => {
+            values += 1;
+            let name = part(names, usize::try_from(at).ok()?, usize::try_from(len).ok()?)?;
+            if value != 0 && SHARED.contains(&linkage) {
+                found.push((name, flags & IS_CONSTANT != 0, value - 1));
+            }
+            Some(())
+        }
+        [VARIABLE, ..] => None,
+        [code, ..] => {
+            values += u64::from(OTHERS.contains(&code));
+            Some(())
+        }
+        [] => None,
+    })?;
+    // Each constant is known by its number, which goes on from those above.
+    let mut zeroes = Vec::new();
+    for (_, width, block) in inner.blocks.iter().filter(|(kind, ..)| *kind == CONSTANTS) {
+        let shapes = inner.shapes.get(&(CONSTANTS as u64)).map_or(&[][..], |s| s);
+        read(block, *width, shapes, |record| {
+            if *record.first()? == NULL {
+                zeroes.push(values);
+            }
+            values += u64::from(record[0] != TYPE);
+            Some(())
+        })?;
     }
-    Some(found)
+    let content = |is_constant: bool, value: u64| match is_constant {
+        true => Content::Fixed,
+        false if zeroes.binary_search(&value).is_ok() => Content::Zero,
+        false => Content::Value,
+    };
+    Some(found.into_iter().map(|(name, is_constant, value)| (name, content(is_constant, value))).collect())
 }
 
 struct Bits<'a> {
@@ -83,46 +116,81 @@ enum Field {
     Blob,
 }
 
-/// The records of a block with these codes, but not those of the blocks in it. Each starts with its code.
-fn records(block: &[u8], width: usize, wanted: RangeInclusive<u64>) -> Option<Vec<Vec<u64>>> {
+#[derive(Default)]
+struct Inner<'a> {
+    /// As from `blocks`.
+    blocks: Vec<(usize, usize, &'a [u8])>,
+    /// What a block says about the records in others, by their kind.
+    shapes: HashMap<u64, Vec<Vec<Field>>>,
+}
+
+/// Shows each record of a block to `each`, with its code first, and returns the blocks in it.
+fn read<'a>(
+    block: &'a [u8],
+    width: usize,
+    shapes: &[Vec<Field>],
+    mut each: impl FnMut(&[u64]) -> Option<()>,
+) -> Option<Inner<'a>> {
     const END: u64 = 0;
     const ENTER_BLOCK: u64 = 1;
     const DEFINE: u64 = 2;
     const PLAIN: u64 = 3;
+    const ABOUT_OTHERS: usize = 0;
     if !(2..=32).contains(&width) {
         return None;
     }
-    let (mut bits, mut shapes, mut found) = (Bits { bytes: block, at: 0 }, Vec::new(), Vec::new());
+    let (mut bits, mut shapes, mut inner) = (Bits { bytes: block, at: 0 }, shapes.to_vec(), Inner::default());
     loop {
         let record = match bits.fixed(width)? {
-            END => return Some(found),
+            END => return Some(inner),
             ENTER_BLOCK => {
-                bits.variable(8)?;
-                bits.variable(4)?;
+                let (kind, width) =
+                    (usize::try_from(bits.variable(8)?).ok()?, usize::try_from(bits.variable(4)?).ok()?);
                 bits.align();
-                let words = usize::try_from(bits.fixed(32)?).ok()?;
-                bits.at = bits.at.checked_add(words.checked_mul(32)?)?;
+                let len = usize::try_from(bits.fixed(32)?).ok()?.checked_mul(4)?;
+                let block = part(block, bits.at / 8, len)?;
+                bits.at += 8 * len;
+                if kind == ABOUT_OTHERS {
+                    inner.shapes = shapes_of_others(block, width)?;
+                } else {
+                    inner.blocks.push((kind, width, block));
+                }
                 continue;
             }
             DEFINE => {
                 shapes.push(shape(&mut bits)?);
                 continue;
             }
-            PLAIN => {
-                let code = bits.variable(6)?;
-                let count = bits.variable(6)?;
-                let mut record = vec![code];
-                for _ in 0..count {
-                    record.push(bits.variable(6)?);
-                }
-                record
-            }
+            PLAIN => unshaped(&mut bits)?,
             id => shaped(&mut bits, shapes.get(usize::try_from(id).ok()? - 4)?)?,
         };
-        if record.first().is_some_and(|code| wanted.contains(code)) {
-            found.push(record);
+        each(&record)?;
+    }
+}
+
+fn shapes_of_others(block: &[u8], width: usize) -> Option<HashMap<u64, Vec<Vec<Field>>>> {
+    const KIND: u64 = 1;
+    let (mut bits, mut kind, mut found) = (Bits { bytes: block, at: 0 }, None, HashMap::<_, Vec<_>>::new());
+    loop {
+        match bits.fixed(width)? {
+            0 => return Some(found),
+            2 => found.entry(kind?).or_default().push(shape(&mut bits)?),
+            3 => {
+                if let [KIND, id, ..] = unshaped(&mut bits)?[..] {
+                    kind = Some(id);
+                }
+            }
+            _ => return None,
         }
     }
+}
+
+fn unshaped(bits: &mut Bits) -> Option<Vec<u64>> {
+    let mut record = vec![bits.variable(6)?];
+    for _ in 0..bits.variable(6)? {
+        record.push(bits.variable(6)?);
+    }
+    Some(record)
 }
 
 fn shape(bits: &mut Bits) -> Option<Vec<Field>> {
@@ -187,8 +255,8 @@ mod tests {
 
     #[test]
     fn finds_where_variables_are() {
-        let source = "int most(); inline const int fixed = 4; inline int set = 5; inline const int late = most();\n\
-            const int own = 6; const void* all[] = {&fixed, &set, &late, &own};\n\
+        let source = "int most(); inline const int fixed = 4; inline int set = 5; inline int zero; inline int* address = &set; inline const int late = most();\n\
+            const int own = 6; const void* all[] = {&fixed, &set, &late, &zero, &address, &own};\n\
             inline const int& get() { static const int inner = 7; static const int slow = most(); return all[0] ? inner : slow; }\n\
             const int* here() { return &get(); }";
         let dir = std::env::temp_dir().join(format!("warmcc-globals-{}", std::process::id()));
@@ -205,9 +273,9 @@ mod tests {
             }
             let found = shared(bitcode).unwrap();
             let find = |name: &str| found.iter().find(|(n, _)| n.ends_with(name.as_bytes())).map(|(_, p)| *p);
-            assert_eq!(["fixed", "5inner"].map(find), [Some(Place::ReadOnly); 2], "{flags:?}");
-            assert_eq!(find("set"), Some(Place::Writable), "{flags:?}");
-            assert_eq!(["late", "4slow"].map(find), [Some(Place::Writable); 2], "{flags:?}");
+            assert_eq!(["fixed", "5inner"].map(find), [Some(Content::Fixed); 2], "{flags:?}");
+            assert_eq!(["set", "address"].map(find), [Some(Content::Value); 2], "{flags:?}");
+            assert_eq!(["late", "4slow", "zero"].map(find), [Some(Content::Zero); 3], "{flags:?}");
             assert_eq!(["own", "herev"].map(find), [None; 2], "{flags:?}");
         }
         std::fs::remove_dir_all(dir).unwrap();
