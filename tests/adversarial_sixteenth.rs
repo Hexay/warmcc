@@ -71,7 +71,9 @@ fn ordinary_functions_of_a_source_do_not_stop_reuse() {
         inline auto twice = [](int a) { static constexpr int n = 2; static const int m = 3; return a * n + m; };\n";
     let p = project("ordinary", &["-std=c++17", "-Wall", "-pedantic-errors"], header);
     p.warm_up();
-    p.assert_warm_and_same("int level = 3; void k() { add(twice(1)); }");
+    p.assert_warm_and_same("int level = 3; void k() { add(1); }");
+    assert_plain_and_same(&p, "int level = 3; void k() { add(twice(1)); }", "new variables with a value");
+    p.assert_warm_and_same("int level = 4; void k() { add(twice(1)); }");
     p.assert_warm_and_same("template <class T> void Log<T>::add(T a) { level += a; } void k() { add(1); }");
 }
 

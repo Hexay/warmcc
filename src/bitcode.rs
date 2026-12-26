@@ -22,13 +22,9 @@ pub struct Symbol<'a> {
 
 /// `None` for any other format, and if there is debug info, as that names more than the symbols.
 pub fn symbols(object: &[u8]) -> Option<Vec<Symbol<'_>>> {
-    let bitcode = if object.starts_with(&WRAPPER) {
-        part(object, number(object, 8, 4)?, number(object, 12, 4)?)?
-    } else {
-        object
-    };
+    let bitcode = unwrapped(object)?;
     let marker = b"Debug Info Version";
-    if !bitcode.starts_with(&MAGIC) || bitcode.windows(marker.len()).any(|w| w == marker) {
+    if bitcode.windows(marker.len()).any(|w| w == marker) {
         return None;
     }
     let (table, strings) = (blob(bitcode, SYMBOLS)?, blob(bitcode, STRINGS)?);
@@ -46,24 +42,45 @@ pub fn symbols(object: &[u8]) -> Option<Vec<Symbol<'_>>> {
         .collect()
 }
 
-/// The contents of the only top-level block of a kind, if it holds one blob.
-fn blob(bitcode: &[u8], kind: usize) -> Option<&[u8]> {
+/// `None` if it is not bitcode.
+pub fn unwrapped(object: &[u8]) -> Option<&[u8]> {
+    let bitcode = if object.starts_with(&WRAPPER) {
+        part(object, number(object, 8, 4)?, number(object, 12, 4)?)?
+    } else {
+        object
+    };
+    bitcode.starts_with(&MAGIC).then_some(bitcode)
+}
+
+/// The top-level blocks, each with its kind and the width of its abbreviations.
+pub fn blocks(bitcode: &[u8]) -> Option<Vec<(usize, usize, &[u8])>> {
     const ENTER_BLOCK: usize = 1;
-    /// Defines an abbreviation for a record that is one blob, and starts such a record.
-    const ONE_BLOB: [u8; 3] = [0x12, 0x03, 0x94];
-    let (mut at, mut found) = (MAGIC.len(), None);
+    let (mut at, mut found) = (MAGIC.len(), Vec::new());
     while at < bitcode.len() {
         let head = number(bitcode, at, 4)?;
         let block = part(bitcode, at + 8, number(bitcode, at + 4, 4)?.checked_mul(4)?)?;
         if head & 3 != ENTER_BLOCK {
             return None;
         }
-        if head >> 2 & 0xff == kind && found.replace(block).is_some() {
-            return None;
-        }
+        found.push((head >> 2 & 0xff, head >> 10 & 0xf, block));
         at += 8 + block.len();
     }
-    let block = found?.strip_prefix(&ONE_BLOB)?;
+    Some(found)
+}
+
+pub fn strings(bitcode: &[u8]) -> Option<&[u8]> {
+    blob(bitcode, STRINGS)
+}
+
+/// The contents of the only top-level block of a kind, if it holds one blob.
+fn blob(bitcode: &[u8], kind: usize) -> Option<&[u8]> {
+    /// Defines an abbreviation for a record that is one blob, and starts such a record.
+    const ONE_BLOB: [u8; 3] = [0x12, 0x03, 0x94];
+    let mut found = blocks(bitcode)?.into_iter().filter(|(k, ..)| *k == kind);
+    let block = found.next()?.2.strip_prefix(&ONE_BLOB)?;
+    if found.next().is_some() {
+        return None;
+    }
     // Six bits at a time, of which the highest says that more follow.
     let (mut len, mut bits) = (0, 0);
     loop {

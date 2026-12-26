@@ -105,12 +105,13 @@ pub fn begin_early(saved: &[u8], fresh: &[u8], source: &str, end: (usize, usize)
     (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)) <= end
 }
 
-/// Whether a line such as `fix-it:"a.h":{1:2-1:3}:"b"` is about another file than `source`. A precompiled header makes
-/// the name absolute.
-pub fn fix_headers(fresh: &[u8], source: &str) -> bool {
+/// Whether there is a message that a precompiled header can change. In a line such as `fix-it:"a.h":{1:2-1:3}:"b"` it
+/// makes the name of a header absolute. And it forgets `#pragma push_macro`, after which a macro may be defined again.
+pub fn can_be_wrong(fresh: &[u8], source: &str) -> bool {
     let text = without_colour(fresh);
     let text = String::from_utf8_lossy(&text);
-    text.lines().filter_map(|l| l.strip_prefix("fix-it:\"")).any(|l| !l.starts_with(&format!("{source}\":")))
+    let mut fixes = text.lines().filter_map(|l| l.strip_prefix("fix-it:\""));
+    text.contains("' macro redefined") || fixes.any(|l| !l.starts_with(&format!("{source}\":")))
 }
 
 /// Length and number of the first lines that warn about no file, such as `-Wpoison-system-directories`. Every compile
@@ -210,8 +211,8 @@ mod tests {
 
     #[test]
     fn knows_which_fixes_are_for_headers() {
-        assert!(fix_headers(b"a.cc:1:1: x\nfix-it:\"/b/h.h\":{3:1-3:2}:\"s\"\n", "a.cc"));
-        assert!(!fix_headers(b"a.cc:1:1: x\nfix-it:\"a.cc\":{3:1-3:2}:\"s\"\n", "a.cc"));
+        assert!(can_be_wrong(b"a.cc:1:1: x\nfix-it:\"/b/h.h\":{3:1-3:2}:\"s\"\n", "a.cc"));
+        assert!(!can_be_wrong(b"a.cc:1:1: x\nfix-it:\"a.cc\":{3:1-3:2}:\"s\"\n", "a.cc"));
     }
 
     #[test]

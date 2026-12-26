@@ -67,6 +67,9 @@ impl Job {
             && self.sections_are_kept(dir, &text)?
             && self.marks_are_kept(dir, preamble, &text, &paths)?;
         emitted::save(dir, &text)?;
+        if usable {
+            self.add_preset(dir)?;
+        }
         let plan = self.plan().filter(|p| !p.hides_flags(&self.compile.shared));
         // A file that came or went meanwhile may have been seen by some of these steps only.
         if !inputs.headers.iter().all(Header::is_fresh) {

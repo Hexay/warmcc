@@ -19,6 +19,7 @@ mod deps;
 mod emitted;
 mod fields;
 mod friends;
+mod globals;
 mod history;
 mod immediate;
 mod inputs;
@@ -35,6 +36,7 @@ mod places;
 mod plan;
 mod pragmas;
 mod preamble;
+mod preset;
 mod question;
 mod questions;
 mod risks;
@@ -175,7 +177,9 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
         history::record(Some(cache), "warm", "", &job.compile.source, started.elapsed());
         return ExitCode::SUCCESS;
     };
-    let warm_names = (why == warm::NEW_NAMES).then(|| names::in_object(object, None)).flatten();
+    let is_new = why == warm::NEW_NAMES || why == preset::NEW_VALUES;
+    let (warm_names, warm_values) =
+        if is_new { (names::in_object(object, None), preset::in_object(object)) } else { (None, None) };
     let discarded = deps::stamp(object) != before;
     // If this compile is stopped, the rejected object must not pass for its result.
     if discarded && object.is_file() {
@@ -194,14 +198,20 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
     if status.success() {
         cache.remember_names(&job.file_key, &names);
     }
-    let misnamed = warm_names.is_some_and(|warm| !warm.is_subset(&names));
+    let mut misnamed = warm_names.is_some_and(|warm| !warm.is_subset(&names));
+    if let (true, Some(warm), Some(entry)) = (status.success(), warm_values, &entry)
+        && let (Some(normal), Some(dir), true) = (preset::in_object(object), &entry.dir, entry.is_fresh())
+    {
+        misnamed |= !warm.is_subset(&normal);
+        preset::learn(cache, dir, &normal);
+    }
     // The preamble is at fault, not the code, so it would fail again on every edit.
     if status.success()
         && (why == WARM_FAILED || why == warm::SECOND_NAME || misnamed)
         && let Some(dir) = entry.and_then(|e| e.dir)
     {
         cache.refuse(&job.key, &dir);
-    } else if status.success() && discarded && why != warm::NEW_NAMES {
+    } else if status.success() && discarded && !is_new {
         cache.set_discarded(&job.key, cache.discarded(&job.key) + 1);
     }
     if let Some(number) = status.signal() {

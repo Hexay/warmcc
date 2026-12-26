@@ -8,7 +8,7 @@
 use crate::check::if_ok;
 use crate::names::depends_on_order;
 use crate::warm::{Job, warm_flags};
-use crate::{constants, lambdas};
+use crate::{constants, lambdas, preset};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -69,6 +69,7 @@ impl Job {
         fs::remove_dir_all(&all)?;
         let [cold, warm] = [&cold, &warm].map(|out| String::from_utf8_lossy(&out.stdout));
         constants::save(dir, preprocessed, &cold)?;
+        preset::save(dir, &cold)?;
         Ok(are_same(&read(&cold), &read(&warm)))
     }
 

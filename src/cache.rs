@@ -193,9 +193,12 @@ impl Cache {
     }
 
     pub fn knows_names(&self, file_key: &str, names: &Names) -> bool {
-        let known = fs::read_to_string(self.root.join("names").join(file_key)).unwrap_or_default();
-        let known: Names = known.lines().filter_map(|l| u64::from_str_radix(l, 16).ok()).collect();
-        names.is_subset(&known)
+        names.is_subset(&self.known_names(file_key))
+    }
+
+    pub fn known_names(&self, key: &str) -> Names {
+        let known = fs::read_to_string(self.root.join("names").join(key)).unwrap_or_default();
+        known.lines().filter_map(|l| u64::from_str_radix(l, 16).ok()).collect()
     }
 
     pub fn is_clang(&self, compiler_key: &str, ask: impl FnOnce() -> Option<bool>) -> bool {

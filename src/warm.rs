@@ -6,7 +6,7 @@ use crate::friends::{check_text, is_system};
 use crate::inputs::linked_directories;
 use crate::paths::Paths;
 use crate::text::{normalised, without_comments};
-use crate::{child, deps, emitted, messages, names, preamble, whole};
+use crate::{child, deps, emitted, messages, names, preamble, preset, whole};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -28,7 +28,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 36;
+const FORMAT: u32 = 37;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -254,8 +254,8 @@ impl Job {
         if !cache.knows_names(&self.file_key, &names) {
             return Err(NEW_NAMES);
         }
-        let source = deps::name_of(&self.compile.source);
-        let own = [".pch", deps::PREAMBLE_NAME];
+        preset::check(cache, dir, &self.compile.object)?;
+        let (source, own) = (deps::name_of(&self.compile.source), [".pch", deps::PREAMBLE_NAME]);
         let is_header = |p: &&String| Some(p.as_str()) != source && !own.iter().any(|o| p.ends_with(o));
         let later: Vec<_> = others.iter().filter(is_header).cloned().collect();
         if asked_before.is_some_and(|before| before != later) {
@@ -279,7 +279,7 @@ impl Job {
         let (name, end) = (self.compile.source.to_string_lossy(), preamble::first_word_end(&self.source, len));
         let fresh = messages::without_preamble(&restored, &name);
         let early = messages::begin_early(&saved_warnings, &fresh, &name, end);
-        if early || messages::differ(&saved_warnings, &fresh) || messages::fix_headers(&fresh, &name) {
+        if early || messages::differ(&saved_warnings, &fresh) || messages::can_be_wrong(&fresh, &name) {
             return Err("warnings would read differently");
         }
         let shown = io::stdout()

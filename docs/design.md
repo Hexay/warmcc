@@ -56,6 +56,11 @@ come further down, in another header or in the source. A precompiled header forg
 - If the source defines a constant that the headers read, it is compiled normally. See `src/constants.rs`.
 - Clang writes a lambda only where it is called, so headers with such a `static` constant in a lambda are refused. See
   `src/lambdas.rs`.
+- No reading of the text finds every such constant, so the object decides in the end. A warm object may only hold values
+  of shared variables that a normal compile with the same headers has shown to be there from the start. The background
+  build does such a compile. If the source later brings in another such variable, for example by its first call of a
+  lambda with a `static const`, it is compiled normally once. If that shows that the program sets the variable, the
+  headers are not used again until one changes. See `src/preset.rs`.
 
 **Places in bitcode.** With `-flto`, Clang writes down where assembly is, and where a function is called that has the
 attribute `error` or `warning`. After a precompiled header those numbers differ. So such headers are not reused, and a
@@ -146,6 +151,7 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
   reaches that template only through another name. A `requires` expression can then also say that it may.
 - With `-g`, a few declarations that nothing refers to are missing from the debug info, as with any Clang PCH.
   Functions and the types they use are all there; `tools/debug_info.py` compares two object files.
+- Objects for Windows and WebAssembly are compiled normally, as warmcc does not read these formats.
 - With `-g`, headers beside the source can be listed under another directory entry. Clang builds that record their
   command line, such as Debian's Clang 18, record warmcc's extra arguments too.
 - Compiler-made names of file-local lambdas can be numbered differently.
