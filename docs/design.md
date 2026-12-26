@@ -61,6 +61,8 @@ come further down, in another header or in the source. A precompiled header forg
   normal compile with the same headers must have shown exactly that. The background build does such a compile. If the
   source later brings in another variable, for example by its first call of a lambda with a `static` one, it is compiled
   normally once. If that shows something else, the headers are not used again until one changes. See `src/preset.rs`.
+- If a shared variable in a lambda has a guard, the source is always compiled normally, as the lambda's code was never
+  compared.
 
 **Places in bitcode.** With `-flto`, Clang writes down where assembly is, and where a function is called that has the
 attribute `error` or `warning`. After a precompiled header those numbers differ. So such headers are not reused, and a

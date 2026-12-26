@@ -22,25 +22,37 @@ const FILE: &str = "preset";
 /// Why a warm compile was thrown away although it worked.
 pub const NEW_VARIABLES: &str = "new shared variables";
 
+const SET_IN_LAMBDA: &str = "a lambda sets a shared variable";
+
+/// A variable, what the object holds for it, and whether it has a guard.
+type Variable<'a> = (&'a [u8], Content, bool);
+
 /// `None` if there is no such file, or its format is not understood.
 pub fn in_object(path: &Path) -> Option<Names> {
+    Some(variables(&contents(path)?)?.iter().map(hashed).collect())
+}
+
+fn contents(path: &Path) -> Option<Vec<u8>> {
     // Reading a pipe would never end.
     fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
-    let object = fs::read(path).ok()?;
-    let found: Vec<(&[u8], Option<Content>)> = match bitcode::unwrapped(&object) {
+    fs::read(path).ok()
+}
+
+fn variables(object: &[u8]) -> Option<Vec<Variable<'_>>> {
+    let found: Vec<(&[u8], Option<Content>)> = match bitcode::unwrapped(object) {
         Some(bitcode) => globals::shared(bitcode)?.into_iter().map(|(name, content)| (name, Some(content))).collect(),
-        None => symbols::all(&object)?.into_iter().map(|s| (s.name, s.shared)).collect(),
+        None => symbols::all(object)?.into_iter().map(|s| (s.name, s.shared)).collect(),
     };
     // On macOS each name starts with one more `_`.
     let extra: &[u8] = if object.starts_with(&symbols::MACH_O) { b"_" } else { b"" };
-    let found: Vec<_> =
-        found.into_iter().map(|(name, content)| (name.strip_prefix(extra).unwrap_or(name), content)).collect();
-    Some(states(&found))
+    Some(with_guards(
+        found.into_iter().map(|(name, content)| (name.strip_prefix(extra).unwrap_or(name), content)).collect(),
+    ))
 }
 
-fn states(found: &[(&[u8], Option<Content>)]) -> Names {
+fn with_guards(found: Vec<(&[u8], Option<Content>)>) -> Vec<Variable<'_>> {
     // In its own storage, a thread-local variable and its guard have this in front.
-    let inner = |name: &'_ [u8]| name.strip_prefix(b"__emutls_v.").map_or(0, |_| b"__emutls_v.".len());
+    let inner = |name: &[u8]| name.strip_prefix(b"__emutls_v.").map_or(0, |_| b"__emutls_v.".len());
     let guards: HashSet<_> = found.iter().filter_map(|(name, _)| name[inner(name)..].strip_prefix(b"_ZGV")).collect();
     let has_guard = |name: &[u8]| match name.strip_prefix(b"_Z") {
         Some(rest) => guards.contains(rest),
@@ -48,7 +60,13 @@ fn states(found: &[(&[u8], Option<Content>)]) -> Names {
     };
     let shared = found.iter().filter_map(|(name, content)| Some((*name, (*content)?)));
     let shared = shared.filter(|(name, _)| !is_made_by_clang(name));
-    shared.map(|(name, content)| hashed(&(name, content, has_guard(&name[inner(name)..])))).collect()
+    shared.map(|(name, content)| (name, content, has_guard(&name[inner(name)..]))).collect()
+}
+
+/// Clang writes a lambda only where it is called, so its code was never compared.
+fn is_set_in_lambda((name, _, has_guard): &Variable) -> bool {
+    let has = |part: &[u8]| name.windows(part.len()).any(|w| w == part);
+    *has_guard && has(b"Ul") && has(b"_cl")
 }
 
 /// Guards, and what goes with a class or exceptions.
@@ -68,10 +86,14 @@ fn key(dir: &Path) -> Option<&str> {
 }
 
 pub fn check(cache: &Cache, dir: &Path, object: &Path) -> Result<(), &'static str> {
-    let found = in_object(object).ok_or("unknown kind of object")?;
+    let object = contents(object).ok_or("no object file")?;
+    let found = variables(&object).ok_or("unknown kind of object")?;
+    if found.iter().any(is_set_in_lambda) {
+        return Err(SET_IN_LAMBDA);
+    }
     let first = read(dir);
     let more = key(dir).map(|key| cache.known_names(key)).unwrap_or_default();
-    let are_known = found.iter().all(|v| first.contains(v) || more.contains(v));
+    let are_known = found.iter().map(hashed).all(|v| first.contains(&v) || more.contains(&v));
     are_known.then_some(()).ok_or(NEW_VARIABLES)
 }
 
@@ -99,7 +121,7 @@ pub fn save(dir: &Path, code: &str) -> io::Result<()> {
     };
     let found: Vec<_> = variables.filter_map(read).collect();
     let found: Vec<_> = found.iter().map(|(name, content)| (name.as_bytes(), *content)).collect();
-    write(dir, &states(&found))
+    write(dir, &with_guards(found).iter().map(hashed).collect())
 }
 
 fn read(dir: &Path) -> Names {

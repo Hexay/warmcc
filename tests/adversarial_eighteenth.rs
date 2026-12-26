@@ -55,7 +55,10 @@ fn variables_with_a_constexpr_destructor_work_together() {
         struct State { int last; std::vector<int> freed; constexpr State() : last(1000) {} };\n\
         static constexpr auto next = [](int) { static State s; return ++s.last; };\n};\n\
         inline int get(int i) { return Ids::next(i); }\n";
-    for (name, header) in [("zero", zero), ("guard", guard), ("table", table), ("nested", nested)] {
+    let pointer = "struct C { int n = 0; int* p = nullptr; constexpr C(); constexpr ~C() { delete p; } };\n\
+        inline auto get = [](int) { static C c; return ++c.n; };\nconstexpr C::C() {}\n";
+    for (name, header) in [("zero", zero), ("guard", guard), ("table", table), ("nested", nested), ("pointer", pointer)]
+    {
         assert_works(name, &["-O2"], header, "get(c)");
     }
     for (name, header) in [("zero-lto", zero), ("guard-lto", guard)] {
