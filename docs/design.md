@@ -157,6 +157,8 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
 - With `-g`, headers beside the source can be listed under another directory entry. Clang builds that record their
   command line, such as Debian's Clang 18, record warmcc's extra arguments too.
 - Compiler-made names of file-local lambdas can be numbered differently.
+- If a header variable of class type asks `__builtin_constant_p` about a constant that is only defined further down, the
+  source can see another answer. Clang itself gives both answers in one program then.
 - In unoptimized builds, a lambda or a `static` function in a header can get other code that does the same if it copies a
   constant whose value is only known further down.
 - With UndefinedBehaviorSanitizer, Clang 23 stores some type names twice, and fewer of them with warmcc. The program does

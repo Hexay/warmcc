@@ -43,6 +43,7 @@ mod risks;
 mod scopes;
 mod search;
 mod skeleton;
+mod startup;
 mod symbols;
 mod syntax;
 mod templates;

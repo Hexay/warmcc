@@ -7,7 +7,7 @@ use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::{is_word, normalised};
 use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{args, attributes, child, completes, deps, emitted, later, places, pragmas, search};
+use crate::{args, attributes, child, completes, deps, emitted, later, places, pragmas, search, startup};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -170,6 +170,7 @@ impl Job {
         cold.args(self.forced_includes()).args(["-MMD", "-MT", "x", "-MF"]).arg(dir.join("user.d"));
         let warm = run(self.clang().args(warm_flags(dir, len)?))?;
         let (Some(cold), Some(warm)) = (run(&mut cold)?, warm) else { return Ok(false) };
+        startup::save(dir, &String::from_utf8_lossy(&cold.stdout))?;
         let starts_nothing = !contains(&warm.stdout, "@llvm.global_ctors") && !contains(&warm.stdout, "@__tls_init");
         Ok(warm.stdout == cold.stdout || (instantiates_early() && starts_nothing))
     }

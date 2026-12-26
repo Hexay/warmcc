@@ -6,6 +6,9 @@ When you edit a `.cpp` file, most of the compile time goes to parsing the same h
 so only your code is compiled. In debug builds that typically makes a recompile 1.3 to 3 times faster, with the same
 machine code out.
 
+> **Early version:** reviews still find rare cases where a program built with warmcc misbehaves. Use it while you
+> develop, and build releases without it.
+
 ## Use it
 
 Download it for Linux (swap `x86_64` for `aarch64` on ARM):

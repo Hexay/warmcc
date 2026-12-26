@@ -8,7 +8,7 @@
 use crate::check::if_ok;
 use crate::names::depends_on_order;
 use crate::warm::{Job, warm_flags};
-use crate::{constants, lambdas, preset};
+use crate::{constants, lambdas, preset, startup};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -70,7 +70,7 @@ impl Job {
         let [cold, warm] = [&cold, &warm].map(|out| String::from_utf8_lossy(&out.stdout));
         constants::save(dir, preprocessed, &cold)?;
         preset::save(dir, &cold)?;
-        Ok(are_same(&read(&cold), &read(&warm)))
+        Ok(startup::are_written(dir, &cold)? && are_same(&read(&cold), &read(&warm)))
     }
 
     /// Some of Clang's own headers have functions that do not compile unless they are left unused. Those are left out.
