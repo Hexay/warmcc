@@ -84,3 +84,15 @@ fn a_member_of_a_template_may_leave_no_symbol() {
     let body = "template <class T> const int A<T>::kMax = 4; int k() { return most(); }";
     assert_plain_and_same(&p, body, "defines a constant that headers use");
 }
+
+#[test]
+fn warnings_before_the_first_word_keep_their_place() {
+    let header = "inline void f() noexcept { throw 1; }\n";
+    let p = project("first-word", &["-std=c++17", "-Wall", "-fno-diagnostics-show-option"], header);
+    p.warm_up();
+    for body in ["/* a /* */ int k;", "\n/* a\n/* */\nint k;"] {
+        assert_plain_and_same(&p, body, "warnings would read differently");
+    }
+    p.assert_warm_and_same("int k; /* a /* */");
+    p.assert_warm_and_same("static int k;");
+}

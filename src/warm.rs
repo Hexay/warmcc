@@ -6,7 +6,7 @@ use crate::friends::{check_text, is_system};
 use crate::inputs::linked_directories;
 use crate::paths::Paths;
 use crate::text::{normalised, without_comments};
-use crate::{child, deps, emitted, messages, names, whole};
+use crate::{child, deps, emitted, messages, names, preamble, whole};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -277,8 +277,9 @@ impl Job {
         if columns.is_some() && restored != out.stderr {
             return Err("header warnings need wrapping");
         }
-        let fresh = messages::without_preamble(&restored, &self.compile.source.to_string_lossy());
-        if messages::differ(&saved_warnings, &fresh) {
+        let (name, end) = (self.compile.source.to_string_lossy(), preamble::first_word_end(&self.source, len));
+        let fresh = messages::without_preamble(&restored, &name);
+        if messages::differ(&saved_warnings, &fresh) || messages::begin_early(&saved_warnings, &fresh, &name, end) {
             return Err("warnings would read differently");
         }
         let shown = io::stdout()

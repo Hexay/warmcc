@@ -90,6 +90,20 @@ pub fn differ(saved: &[u8], fresh: &[u8]) -> bool {
     after_others || late || fresh.contains("<scratch space>")
 }
 
+/// Whether the first message is about text up to `end`, the first word after the preamble. Clang reads that far before
+/// it is done with the last function of the headers, and warns about it first.
+pub fn begin_early(saved: &[u8], fresh: &[u8], source: &str, end: (usize, usize)) -> bool {
+    if saved.is_empty() {
+        return false;
+    }
+    let fresh = without_colour(&fresh[about_unused_arguments(fresh)..]);
+    let text = String::from_utf8_lossy(&fresh);
+    let Some(place) = text.strip_prefix(source) else { return !text.is_empty() };
+    let place = place.split(": ").next().unwrap_or(place);
+    let mut numbers = place.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok());
+    (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)) <= end
+}
+
 /// Length and number of the first lines that warn about no file, such as `-Wpoison-system-directories`. Every compile
 /// with the same flags prints them.
 fn about_the_command(text: &[u8]) -> (usize, u32) {
@@ -183,6 +197,17 @@ mod tests {
         let fresh = b"clang++: warning: -lm: unused\na.cc:1:1: warning: x\n1 warning generated.\n";
         let want = b"clang++: warning: -lm: unused\nh.h:1:1: warning: y\na.cc:1:1: warning: x\n2 warnings generated.\n";
         assert_eq!(join(b"h.h:1:1: warning: y\n1 warning generated.\n", fresh, false), want);
+    }
+
+    #[test]
+    fn knows_which_messages_come_early() {
+        let early = |text: &str| begin_early(b"h.h:1:1: warning: y", text.as_bytes(), "a.cc", (6, 26));
+        for text in ["a.cc:6:18: warning: x", "a.cc:6: warning: x", "a.cc:5:40: warning: x"] {
+            assert!(early(text), "{text}");
+        }
+        assert!(!early("a.cc:6:28: warning: x") && !early("a.cc:7: warning: x") && !early(""));
+        assert!(!begin_early(b"", b"a.cc:6:18: warning: x", "a.cc", (6, 26)));
+        assert!(early("\x1b[1ma.cc:6:18: \x1b[0mwarning: x"));
     }
 
     #[test]

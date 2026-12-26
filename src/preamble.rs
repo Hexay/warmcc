@@ -50,6 +50,24 @@ pub fn defines_macros(text: &[u8]) -> bool {
     text.windows(7).any(|w| w.starts_with(b"define") && w[6] != b'd')
 }
 
+/// Line and column where the first word of code after `len` ends. The last line there is if `#if` may skip code.
+pub fn first_word_end(src: &[u8], len: usize) -> (usize, usize) {
+    let mut pos = len;
+    while let Some(at) = skip_blank(src, pos).filter(|at| *at < src.len()) {
+        pos = at;
+        if src[at] != b'#' {
+            pos += src[at..].iter().take_while(|c| !c.is_ascii_whitespace()).count();
+            let start = src[..pos].iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+            return (src[..start].iter().filter(|b| **b == b'\n').count() + 1, pos - start);
+        }
+        if directive_name(&src[at..]).starts_with(b"if") {
+            break;
+        }
+        pos = line_end(src, at);
+    }
+    (usize::MAX, 0)
+}
+
 fn directive_name(line: &[u8]) -> &[u8] {
     let rest = line[1..].trim_ascii_start();
     let len = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
@@ -114,7 +132,7 @@ fn directive_end(src: &[u8], mut pos: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::scan;
+    use super::{first_word_end, scan};
 
     fn kept(src: &str) -> Option<&str> {
         scan(src.as_bytes()).last().map(|&n| &src[..n])
@@ -143,6 +161,13 @@ mod tests {
     fn stops_at_pragmas_and_line_directives() {
         assert_eq!(kept("#include <a>\n#pragma pack(push, 1)\n#include <b>\n"), Some("#include <a>\n"));
         assert_eq!(kept("#line 5\n#include <a>\n"), None);
+    }
+
+    #[test]
+    fn finds_the_first_word() {
+        assert_eq!(first_word_end(b"#include <a>\n// c\n#define B \\\n 1\n/* d */ int e;", 13), (5, 11));
+        assert_eq!(first_word_end(b"#include <a>\n#ifdef C\nint e;\n#endif", 13), (usize::MAX, 0));
+        assert_eq!(first_word_end(b"#include <a>\n", 13), (usize::MAX, 0));
     }
 
     #[test]
