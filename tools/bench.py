@@ -117,7 +117,7 @@ def main():
             verdicts[verdict] += 1
             if row:
                 rows.append(row)
-            if "DIFFERENT" in verdict:
+            if "DIFFERENT" in verdict or "constant" in verdict or "private field" in verdict:
                 print(f"  {verdict}: {name}")
     print(f"{os.path.basename(build)} {' '.join(extra)}: {len(jobs)} files, {dict(verdicts)}")
     if rows:

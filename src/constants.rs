@@ -115,8 +115,9 @@ fn is_no_name(word: &str) -> bool {
 
 /// Whether a name may be defined here. Too often is fine.
 fn may_be_defined(before: &str, after: &str) -> bool {
-    let has_value = after.starts_with(['=', '{', '(', '[', ';', ',']) && !after.starts_with("==");
-    has_value && follows_type(before)
+    let has_value = after.starts_with(['=', '{']) && !after.starts_with("==");
+    // The second one in `const int a = 1, b = 2;`.
+    (has_value && before.ends_with(',')) || ((has_value || after.starts_with(['(', '[', ';'])) && follows_type(before))
 }
 
 #[cfg(test)]
@@ -161,13 +162,23 @@ mod tests {
     #[test]
     fn finds_their_definitions() {
         let defines = |text: &str| placed_words(text).any(|(b, w, a)| w == "a" && may_be_defined(b, a));
-        for text in
-            ["const int a = 4;", "const int N::A<B>::a{4};", "int& a(b);", "constexpr int a(int x) { return x; }"]
-        {
+        for text in [
+            "const int a = 4;",
+            "const int N::A<B>::a{4};",
+            "int& a(b);",
+            "const int b = 1, a = 2;",
+            "constexpr int a(int x) { return x; }",
+        ] {
             assert!(defines(text), "{text}");
         }
-        for text in ["int k() { return a; }", "x = a;", "f(a, 1); g(b, a);", "if (a == 1) x = a(2);", "p->a = 1; N::a;"]
-        {
+        for text in [
+            "int k() { return a; }",
+            "x = a;",
+            "f(a, 1); g(b, a);",
+            "void f(Type a, int b, Type a) {}",
+            "if (a == 1) x = a(2);",
+            "p->a = 1; N::a;",
+        ] {
             assert!(!defines(text), "{text}");
         }
     }

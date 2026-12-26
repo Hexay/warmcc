@@ -1,6 +1,8 @@
 //! Reads what `__has_include` is asked about, also through macros.
 
+use crate::defined::may_be_function_body;
 use crate::text::{first_word, is_word};
+use crate::uses::{last_word, placed_words};
 use std::collections::BTreeSet;
 
 const QUESTIONS: [&str; 3] = ["__has_include", "__has_include_next", "__has_embed"];
@@ -24,13 +26,11 @@ impl<'a> Macro<'a> {
 
     /// Whether it may define a function of a class that it is given, as in `#define GET(C) int C::get() {`.
     pub fn defines_members(&self) -> bool {
-        let given = |scope: &str| {
-            let class = scope.trim_end().rsplit(|c| !is_word(c)).next().unwrap_or_default();
-            !class.is_empty() && self.parameter.is_some_and(|p| p.split(',').any(|p| p.trim() == class))
-        };
-        let mut scopes: Vec<_> = self.body.split("::").collect();
-        scopes.pop();
-        self.body.contains(['{', '=']) && scopes.into_iter().any(given)
+        let is_given = |class: &str| self.parameter.is_some_and(|p| p.split(',').any(|p| p.trim() == class));
+        placed_words(self.body).any(|(before, _, after)| {
+            let scope = before.trim_end_matches('~').trim_end().strip_suffix("::");
+            scope.is_some_and(|s| is_given(last_word(s.trim_end()))) && may_be_function_body(after)
+        })
     }
 }
 
@@ -99,4 +99,17 @@ pub fn header_name(text: &str) -> Option<(&str, bool)> {
     let (rest, close) = text.strip_prefix('"').map(|r| (r, '"')).or(text.strip_prefix('<').map(|r| (r, '>')))?;
     let name = &rest[..rest.find([close, '\n'])?];
     (!name.is_empty() && rest[name.len()..].starts_with(close)).then_some((name, close == '"'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_macros_that_define_functions_of_a_class() {
+        let defines = |line: &str| Macro::read(line).unwrap().defines_members();
+        assert!(defines("#define GET(C) int C::get() { return 1; }") && defines("#define D(x, C) C::~C() = default;"));
+        assert!(!defines("#define REGISTER(C) if (on) { C::init(); add(C::make()); }"));
+        assert!(!defines("#define TEST(C) int B::get() { return C; }") && !defines("#define X int C::get() { }"));
+    }
 }
