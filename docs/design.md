@@ -57,6 +57,10 @@ come further down, in another header or in the source. A precompiled header forg
 - Clang writes a lambda only where it is called, so headers with such a `static` constant in a lambda are refused. See
   `src/lambdas.rs`.
 
+**Places in bitcode.** With `-flto`, Clang writes down where assembly is, and where a function is called that has the
+attribute `error` or `warning`. After a precompiled header those numbers differ. So such headers are not reused, and a
+source is compiled normally if a later header or a macro brings in either. See `src/places.rs`.
+
 **New files.** warmcc records where a new file would change what an `#include` or `__has_include` finds, and looks there
 before each reuse. It also compares everything on disk at the start and end of the background build. Headers that ask
 about a file name warmcc cannot work out are refused.

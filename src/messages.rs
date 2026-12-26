@@ -105,6 +105,14 @@ pub fn begin_early(saved: &[u8], fresh: &[u8], source: &str, end: (usize, usize)
     (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)) <= end
 }
 
+/// Whether a line such as `fix-it:"a.h":{1:2-1:3}:"b"` is about another file than `source`. A precompiled header makes
+/// the name absolute.
+pub fn fix_headers(fresh: &[u8], source: &str) -> bool {
+    let text = without_colour(fresh);
+    let text = String::from_utf8_lossy(&text);
+    text.lines().filter_map(|l| l.strip_prefix("fix-it:\"")).any(|l| !l.starts_with(&format!("{source}\":")))
+}
+
 /// Length and number of the first lines that warn about no file, such as `-Wpoison-system-directories`. Every compile
 /// with the same flags prints them.
 fn about_the_command(text: &[u8]) -> (usize, u32) {
@@ -198,6 +206,12 @@ mod tests {
         let fresh = b"clang++: warning: -lm: unused\na.cc:1:1: warning: x\n1 warning generated.\n";
         let want = b"clang++: warning: -lm: unused\nh.h:1:1: warning: y\na.cc:1:1: warning: x\n2 warnings generated.\n";
         assert_eq!(join(b"h.h:1:1: warning: y\n1 warning generated.\n", fresh, false), want);
+    }
+
+    #[test]
+    fn knows_which_fixes_are_for_headers() {
+        assert!(fix_headers(b"a.cc:1:1: x\nfix-it:\"/b/h.h\":{3:1-3:2}:\"s\"\n", "a.cc"));
+        assert!(!fix_headers(b"a.cc:1:1: x\nfix-it:\"a.cc\":{3:1-3:2}:\"s\"\n", "a.cc"));
     }
 
     #[test]

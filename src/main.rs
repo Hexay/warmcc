@@ -31,6 +31,7 @@ mod messages;
 mod missing;
 mod names;
 mod paths;
+mod places;
 mod plan;
 mod pragmas;
 mod preamble;

@@ -96,3 +96,35 @@ fn warnings_before_the_first_word_keep_their_place() {
     p.assert_warm_and_same("int k; /* a /* */");
     p.assert_warm_and_same("static int k;");
 }
+
+#[test]
+fn bitcode_names_the_same_places() {
+    let header = "#include <cstddef>\n#define NOP(x) asm(\"nop\")\n#define WRAP(x) NOP(x)\n";
+    let p = project("places", &["-std=c++17", "-O2", "-flto"], header);
+    p.write("sub dir/later.h", "inline int q() { asm(\"nop\"); return 2; }\n");
+    p.write("sub dir/bad.h", "void bad() __attribute__((warning(\"no\")));\ninline void b(int a) { if (a) bad(); }\n");
+    p.write("sub dir/symbol.h", "int s() asm(\"symbol\");\n");
+    p.warm_up();
+    p.assert_warm_and_same("int k() { asm(\"nop\"); return 1; }");
+    p.assert_warm_and_same("int k;\n#include \"symbol.h\"");
+    for body in [
+        "int k() { WRAP(1); return 1; }",
+        "int k;\n#define P asm(\"nop\")\nvoid f() { P; }",
+        "int k;\n#include \"later.h\"\nint f() { return q(); }",
+        "int k;\n#include \"bad.h\"\nvoid f(int a) { b(a); }",
+    ] {
+        assert_plain_and_same(&p, body, "assembly would have another place");
+        p.assert_warm_and_same("int k;");
+    }
+}
+
+#[test]
+fn suggested_fixes_name_headers_the_same_way() {
+    let flags = &["-std=c++17", "-Wmismatched-tags", "-fdiagnostics-parseable-fixits", "-iquote", "inc"];
+    let mut p = Project::new("fixes", flags, "");
+    p.includes = "#include \"n.h\"";
+    p.write("inc/n.h", "struct A {};\nstruct B;\n");
+    p.warm_up();
+    p.assert_warm_and_same("struct C {}; class C;");
+    assert_plain_and_same(&p, "class B { int b; };", "warnings would read differently");
+}

@@ -7,7 +7,7 @@ use crate::plan::Plan;
 use crate::preamble::BYTE_ORDER_MARK;
 use crate::text::{is_word, normalised};
 use crate::warm::{Job, instantiates_early, warm_flags};
-use crate::{args, attributes, child, completes, deps, emitted, later, pragmas, search};
+use crate::{args, attributes, child, completes, deps, emitted, later, places, pragmas, search};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -54,7 +54,7 @@ impl Job {
             && !inputs.unclear
             && pragmas::unsafe_one(&text).is_none()
             && !pragmas::allocates_by_type(&text)
-            && !(self.compile.shared.iter().any(|f| f.starts_with("-flto")) && pragmas::has_assembly(&text))
+            && !(places::are_written(&self.compile) && places::are_in(&text))
             && !later::are_defined_later(&text)
             // Clang 21 forgets it.
             && !contains(text.as_bytes(), "coro_await_elidable")
@@ -189,6 +189,7 @@ impl Job {
         pragmas::add_users(&texts, &mut marked);
         texts.push(args::defined_macros(&self.compile.shared));
         emitted::save_naming_macros(dir, &texts)?;
+        places::save_macros(dir, &texts)?;
         completes::save_macros(dir, &texts)?;
         let mut befriended = friends::befriended(preprocessed);
         pragmas::add_users(&texts, &mut befriended);

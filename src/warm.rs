@@ -28,7 +28,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 35;
+const FORMAT: u32 = 36;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -200,9 +200,7 @@ impl Job {
         c.args(warm_flags(dir, entry.preamble_len).map_err(|_| "cache cleared")?);
         let paths = Paths::load(dir).map_err(|_| "cache cleared")?;
         let coloured = messages::coloured(&self.compile.shared);
-        if coloured {
-            c.arg("-fcolor-diagnostics");
-        }
+        c.args(coloured.then_some("-fcolor-diagnostics"));
         c.args(columns.map(|c| format!("-fmessage-length={c}")));
         let (started, len) = (SystemTime::now(), entry.preamble_len);
         let asked_before = self.asked_before(dir, len);
@@ -243,6 +241,7 @@ impl Job {
             return Err(UNUSED_FIELD);
         }
         crate::constants::check(dir, &self.text_after(entry, &others), &self.compile.object)?;
+        crate::places::check(&self.compile, dir, &self.text_after(entry, &[]), &self.text_after(entry, &others))?;
         if paths.mistake_any(&others) {
             return Err("a header name starts with another");
         }
@@ -279,7 +278,8 @@ impl Job {
         }
         let (name, end) = (self.compile.source.to_string_lossy(), preamble::first_word_end(&self.source, len));
         let fresh = messages::without_preamble(&restored, &name);
-        if messages::differ(&saved_warnings, &fresh) || messages::begin_early(&saved_warnings, &fresh, &name, end) {
+        let early = messages::begin_early(&saved_warnings, &fresh, &name, end);
+        if early || messages::differ(&saved_warnings, &fresh) || messages::fix_headers(&fresh, &name) {
             return Err("warnings would read differently");
         }
         let shown = io::stdout()
