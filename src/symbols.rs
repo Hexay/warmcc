@@ -15,6 +15,8 @@ pub struct Symbol<'a> {
     pub is_undefined: bool,
     /// For a variable that other objects may define too.
     pub shared: Option<Content>,
+    /// A variable that no other object sees, and that starts as zero.
+    pub is_own_zero: bool,
 }
 
 /// `None` for any other format.
@@ -111,13 +113,15 @@ fn elf<'a>(object: &'a [u8], kind: &Elf) -> Option<Vec<Symbol<'a>>> {
     let read = |(i, s): (usize, &[u8])| {
         const WEAK: u8 = 2;
         const UNIQUE: u8 = 10;
+        const VARIABLES: [u8; 2] = [1, 6];
         let section = match number(s, kind.symbol_section, 2)? {
             ELSEWHERE => number(large?, 4 * i, 4)?,
             n => n,
         };
         let is_shared = section != 0 && [WEAK, UNIQUE].contains(&(s[kind.symbol_kind] >> 4));
         let shared = if is_shared { content(section) } else { None };
-        Some(Symbol { name: name(strings, number(s, 0, 4)?)?, is_undefined: section == 0, shared })
+        let is_own_zero = VARIABLES.contains(&s[kind.symbol_kind]) && content(section) == Some(Content::Zero);
+        Some(Symbol { name: name(strings, number(s, 0, 4)?)?, is_undefined: section == 0, shared, is_own_zero })
     };
     Some(contents(table)?.chunks_exact(kind.symbol_size).enumerate().filter_map(read).collect())
 }
@@ -144,6 +148,7 @@ fn mach_o(object: &[u8]) -> Option<Vec<Symbol<'_>>> {
     const SECTION: usize = 80;
     const KIND: u8 = 0x0e;
     const WEAK: u8 = 0x80;
+    const VISIBLE: u8 = 0x01;
     let (mut at, mut sections) = (32, Vec::new());
     for _ in 0..number(object, 16, 4)? {
         let command = number(object, at, 4)?;
@@ -169,7 +174,8 @@ fn mach_o(object: &[u8]) -> Option<Vec<Symbol<'_>>> {
                     sections.get(usize::from(s[5]).checked_sub(1)?)?.content(from, to.unwrap_or(usize::MAX))
                 };
                 let shared = if !is_undefined && s[6] & WEAK != 0 { content() } else { None };
-                Some(Symbol { name: name(strings, number(s, 0, 4)?)?, is_undefined, shared })
+                let is_own_zero = !is_undefined && s[4] & VISIBLE == 0 && content() == Some(Content::Zero);
+                Some(Symbol { name: name(strings, number(s, 0, 4)?)?, is_undefined, shared, is_own_zero })
             };
             return Some(symbols.iter().filter_map(read).collect());
         }

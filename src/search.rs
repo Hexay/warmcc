@@ -89,8 +89,11 @@ impl Consulted {
         for (beside, text) in &texts {
             out.scan(text, beside, directories, &asking);
         }
-        // Old spellings of `#` and of the backslash at the end of a line.
-        out.unclear |= clean().any(|(_, t)| t.contains("??=") || t.contains("??/"));
+        // Old spellings of `#` and of the backslash at the end of a line, then a question put together with `##`.
+        let is_hidden = |t: &str| ["??=", "??/", "__has_,", "__has_ "].iter().any(|odd| t.contains(odd));
+        out.unclear |= clean().any(|(_, t)| is_hidden(t));
+        // Clang reads `B\u00d6ARD` as another way to write a name.
+        out.unclear |= macros.iter().any(|m| m.parameter.is_none() && m.body.starts_with('\\'));
         for (beside, text) in clean() {
             for question in text.lines().flat_map(|line| questions(line, &asking)) {
                 let names = meanings(question, &macros, 0);

@@ -22,7 +22,7 @@ const NOT_ONLY_INLINE: [&str; 2] = ["-Dalways_inline=noinline", "-D__always_inli
 
 /// Leaves out what depends on the order in which clang writes functions. Not `-w`: clang also reads initializers to find
 /// something to warn about.
-const FLAGS: [&str; 12] = [
+pub const FLAGS: [&str; 12] = [
     NO_SIZES,
     "-Wno-error",
     "-fno-color-diagnostics",
@@ -70,6 +70,7 @@ impl Job {
         let [cold, warm] = [&cold, &warm].map(|out| String::from_utf8_lossy(&out.stdout));
         constants::save(dir, preprocessed, &cold)?;
         preset::save(dir, &cold)?;
+        startup::save_safe(dir, &cold)?;
         Ok(startup::are_written(dir, &cold)? && are_same(&read(&cold), &read(&warm)))
     }
 

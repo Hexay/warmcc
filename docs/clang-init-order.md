@@ -21,6 +21,10 @@ It also happens when a variable is set at startup without calling anything, as i
 `static const float scale = dpi / 96;`. Clang then gives it a place in the order only once something names it. That can
 be after a variable that needs it.
 
+The same goes for a call of a function that only reads, such as `strlen`, and for variables of templates. A template's
+variable declared with `auto` can also come too early, before the source's own.
+
 warmcc compares both ways of compiling a header block before using it, and leaves out headers that differ or have such a
-variable. `warmcc --stats` names them. Globals marked `constexpr` are not affected, because nothing runs at startup to
-initialize them.
+variable. `warmcc --stats` names them. A source can be the first to use a variable of a template, so warmcc also looks at
+each object: if one of these may be set at startup and is not known to keep its place, the file is compiled normally. See
+`src/startup.rs`. Globals marked `constexpr` are not affected, because nothing runs at startup to initialize them.

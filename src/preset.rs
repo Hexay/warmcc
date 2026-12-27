@@ -9,9 +9,9 @@ use crate::cache::Cache;
 use crate::check::if_ok;
 use crate::codegen::{symbol, unescaped};
 use crate::names::Names;
-use crate::symbols::Content;
+use crate::symbols::{Content, Symbol};
 use crate::warm::Job;
-use crate::{bitcode, globals, symbols};
+use crate::{bitcode, globals, startup, symbols};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
@@ -29,7 +29,7 @@ type Variable<'a> = (&'a [u8], Content, bool);
 
 /// `None` if there is no such file, or its format is not understood.
 pub fn in_object(path: &Path) -> Option<Names> {
-    Some(variables(&contents(path)?)?.iter().map(hashed).collect())
+    Some(variables(&symbols(&contents(path)?)?).iter().map(hashed).collect())
 }
 
 fn contents(path: &Path) -> Option<Vec<u8>> {
@@ -38,16 +38,26 @@ fn contents(path: &Path) -> Option<Vec<u8>> {
     fs::read(path).ok()
 }
 
-fn variables(object: &[u8]) -> Option<Vec<Variable<'_>>> {
-    let found: Vec<(&[u8], Option<Content>)> = match bitcode::unwrapped(object) {
-        Some(bitcode) => globals::shared(bitcode)?.into_iter().map(|(name, content)| (name, Some(content))).collect(),
-        None => symbols::all(object)?.into_iter().map(|s| (s.name, s.shared)).collect(),
+fn symbols(object: &[u8]) -> Option<Vec<Symbol<'_>>> {
+    let mut found = match bitcode::unwrapped(object) {
+        Some(bitcode) => globals::all(bitcode)?,
+        None => symbols::all(object)?,
     };
     // On macOS each name starts with one more `_`.
     let extra: &[u8] = if object.starts_with(&symbols::MACH_O) { b"_" } else { b"" };
-    Some(with_guards(
-        found.into_iter().map(|(name, content)| (name.strip_prefix(extra).unwrap_or(name), content)).collect(),
-    ))
+    found.iter_mut().for_each(|s| s.name = s.name.strip_prefix(extra).unwrap_or(s.name));
+    Some(found)
+}
+
+fn variables<'a>(symbols: &[Symbol<'a>]) -> Vec<Variable<'a>> {
+    with_guards(symbols.iter().map(|s| (s.name, s.shared)).collect())
+}
+
+/// The variables that may be set when the program starts.
+fn started<'a>(symbols: &[Symbol<'a>]) -> impl Iterator<Item = &'a [u8]> {
+    let own = symbols.iter().filter(|s| s.is_own_zero).map(|s| s.name);
+    let shared = variables(symbols).into_iter().filter(|(.., has_guard)| *has_guard).map(|(name, ..)| name);
+    own.chain(shared)
 }
 
 fn with_guards(found: Vec<(&[u8], Option<Content>)>) -> Vec<Variable<'_>> {
@@ -74,7 +84,7 @@ fn is_made_by_clang(name: &[u8]) -> bool {
     ["_ZGV", "_ZTV", "_ZTI", "_ZTS", "_ZTT", "_ZTC", "DW.ref."].iter().any(|t| name.starts_with(t.as_bytes()))
 }
 
-fn hashed(state: &impl Hash) -> u64 {
+pub fn hashed(state: &impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
     state.hash(&mut h);
     h.finish()
@@ -85,9 +95,17 @@ fn key(dir: &Path) -> Option<&str> {
     dir.file_name()?.to_str()
 }
 
-pub fn check(cache: &Cache, dir: &Path, object: &Path) -> Result<(), &'static str> {
+/// Whether the source has variables of its own that `startup` should learn.
+pub fn was_asked(dir: &Path) -> bool {
+    fs::read(dir.join("asks")).is_ok_and(|text| !text.is_empty())
+}
+
+/// `safe_key` is where `startup` keeps what it knows of the source.
+pub fn check(cache: &Cache, dir: &Path, object: &Path, safe_key: impl FnOnce() -> String) -> Result<(), &'static str> {
     let object = contents(object).ok_or("no object file")?;
-    let found = variables(&object).ok_or("unknown kind of object")?;
+    let symbols = symbols(&object).ok_or("unknown kind of object")?;
+    startup::check(dir, started(&symbols), || cache.known_names(&safe_key()))?;
+    let found = variables(&symbols);
     if found.iter().any(is_set_in_lambda) {
         return Err(SET_IN_LAMBDA);
     }
@@ -144,7 +162,12 @@ impl Job {
         clang.args(self.forced_includes()).args(["-w", "-c", "-o"]).arg(&object).args(["-x", "c++"]);
         // A source with a mistake in it is common while someone writes it.
         let is_ok = if_ok(clang.args(self.in_place_of_source(&source)).output()?)?.is_some();
-        let found = if is_ok { in_object(&object) } else { None }.unwrap_or_default();
+        let object = contents(&object).filter(|_| is_ok).unwrap_or_default();
+        let symbols = symbols(&object).unwrap_or_default();
+        // Read by `was_asked`, once the entry is complete.
+        let asks = startup::check(dir, started(&symbols), Names::new).is_err();
+        fs::write(dir.join("asks"), if asks { "1" } else { "" })?;
+        let found = variables(&symbols).iter().map(hashed).collect();
         fs::remove_dir_all(own)?;
         write(dir, &(&read(dir) | &found))
     }
@@ -154,6 +177,30 @@ impl Job {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn finds_what_may_be_set_at_startup() {
+        let dir = std::env::temp_dir().join(format!("warmcc-started-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = "int next(); template <int N> int shared = next(); template <int N> static int own = next();\n\
+            template <int N> int plain = 5; template <int N> static int fixed = 5;\n\
+            int sum() { return shared<0> + own<0> + plain<0> + fixed<0>; }";
+        fs::write(dir.join("a.cc"), source).unwrap();
+        for target in ["x86_64-linux-gnu", "i386-linux-gnu", "arm64-apple-macosx11"] {
+            for more in ["-fPIC", "-fdata-sections", "-flto", "-flto=thin"] {
+                let mut clang = Command::new("clang++");
+                clang.args(["-target", target, "-std=c++20", more, "-c", "a.cc", "-o", "a.o"]).current_dir(&dir);
+                assert!(clang.status().unwrap().success());
+                let object = fs::read(dir.join("a.o")).unwrap();
+                let symbols = symbols(&object).unwrap();
+                let mut found: Vec<_> =
+                    started(&symbols).map(|n| str::from_utf8(n).unwrap()).filter(|n| n.starts_with("_Z")).collect();
+                found.sort_unstable();
+                assert_eq!(found, ["_Z6sharedILi0EE", "_ZL3ownILi0EE"], "{target} {more}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn tells_early_values_from_late_ones() {

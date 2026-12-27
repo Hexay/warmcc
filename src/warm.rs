@@ -1,7 +1,7 @@
 //! Choosing, building and using the precompiled preamble of one source file.
 
 use crate::args::Compile;
-use crate::cache::{Cache, Entry, Kind};
+use crate::cache::{Cache, Entry};
 use crate::friends::{check_text, is_system};
 use crate::inputs::linked_directories;
 use crate::paths::Paths;
@@ -28,7 +28,7 @@ pub struct Job {
 }
 
 /// Change this when cached files from an older warmcc must not be used.
-const FORMAT: u32 = 39;
+const FORMAT: u32 = 40;
 
 const KEYED_ENV: &[&str] = &[
     "CPATH",
@@ -217,12 +217,11 @@ impl Job {
         if !out.status.success() {
             return Err(crate::WARM_FAILED);
         }
-        let headers = || entry.headers.iter().filter(|h| h.kind != Kind::Unlisted);
         let depfile = self.compile.depfile.as_ref().unwrap_or(&own_deps);
-        let others = deps::others(depfile, headers().map(|h| h.path.as_str()));
+        let others = deps::others(depfile, entry.read_headers().map(|h| h.path.as_str()));
         let _ = fs::remove_file(own_deps);
         let others = others.ok_or("dependency file not understood")?;
-        if deps::reopens(&others, &headers().map(|h| h.stamp.as_deref()).collect()) {
+        if deps::reopens(&others, &entry.read_headers().map(|h| h.stamp.as_deref()).collect()) {
             return Err(SECOND_NAME);
         }
         if !others.is_empty() {
@@ -253,7 +252,7 @@ impl Job {
         if !cache.knows_names(&self.file_key, &names) {
             return Err(NEW_NAMES);
         }
-        preset::check(cache, dir, &self.compile.object)?;
+        preset::check(cache, dir, &self.compile.object, || self.safe_key(dir, &self.text_after(entry, &others)))?;
         let (source, own) = (deps::name_of(&self.compile.source), [".pch", deps::PREAMBLE_NAME]);
         let is_header = |p: &&String| Some(p.as_str()) != source && !own.iter().any(|o| p.ends_with(o));
         let later: Vec<_> = others.iter().filter(is_header).cloned().collect();
@@ -290,7 +289,7 @@ impl Job {
     }
 
     /// The rest of the source and the `others` that clang read for it, without comments.
-    fn text_after(&self, entry: &Entry, others: &[String]) -> String {
+    pub fn text_after(&self, entry: &Entry, others: &[String]) -> String {
         let source = deps::name_of(&self.compile.source);
         let more = others.iter().filter(|p| Some(p.as_str()) != source && !p.ends_with(".pch"));
         let more = more.filter_map(|p| fs::read(p).ok()).flat_map(|text| [b"\n".to_vec(), text]);

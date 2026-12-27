@@ -1,6 +1,6 @@
 //! Everything on disk that decides what a preamble means.
 
-use crate::cache::{ANY, FOLDER, Header, Kind};
+use crate::cache::{ANY, Entry, FOLDER, Header, Kind};
 use crate::search::{Consulted, Search, shadows};
 use crate::text::normalised;
 use crate::warm::Job;
@@ -16,6 +16,13 @@ pub struct Inputs {
     pub unclear: bool,
 }
 
+impl Entry {
+    /// Without the files that a header only asked about.
+    pub fn read_headers(&self) -> impl Iterator<Item = &Header> {
+        self.headers.iter().filter(|h| h.kind != Kind::Unlisted)
+    }
+}
+
 impl Job {
     /// Takes the headers that clang read.
     pub fn inputs(&self, read: &[String], preamble: &[u8], search: &Search, started: SystemTime) -> io::Result<Inputs> {
@@ -29,7 +36,10 @@ impl Job {
         for path in read.iter().map(Path::new) {
             texts.push((path.parent().unwrap_or(Path::new("")).to_owned(), normalised(&fs::read(path)?)));
         }
-        let macros = args::defined_macros(&self.compile.shared);
+        let configured = search.config_files.iter().filter_map(|f| fs::read_to_string(f).ok());
+        let configured: Vec<_> =
+            configured.flat_map(|t| t.split_whitespace().map(str::to_owned).collect::<Vec<_>>()).collect();
+        let macros = args::defined_macros(&self.compile.shared) + &args::defined_macros(&configured);
         let mut consulted = Consulted::new(&texts, &macros, read, &search.directories);
         consulted.absent.extend(shadows(read.iter().map(String::as_str), &search.directories));
         consulted.absent.extend(search.missing.iter().cloned());

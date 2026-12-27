@@ -10,13 +10,13 @@ const QUESTIONS: [&str; 3] = ["__has_include", "__has_include_next", "__has_embe
 /// A `#define`.
 pub struct Macro<'a> {
     pub name: &'a str,
-    parameter: Option<&'a str>,
+    pub parameter: Option<&'a str>,
     pub body: &'a str,
 }
 
 impl<'a> Macro<'a> {
     pub fn read(line: &'a str) -> Option<Self> {
-        let rest = directive(line).strip_prefix("define ")?;
+        let rest = directive(line).strip_prefix("define ")?.trim_start();
         let name = first_word(rest);
         let rest = &rest[name.len()..];
         let (parameter, body) =
@@ -57,6 +57,9 @@ pub fn macros_that_ask<'a>(macros: &[Macro<'a>]) -> BTreeSet<&'a str> {
         }
     }
 }
+
+/// Macros that clang defines as 1 for some target, though their names are not reserved.
+const BUILT_IN: &str = "linux unix i386 mips sparc sun mc68000 AVR MIPSEB MIPSEL MSP430 WIN32 WIN64 WINNT";
 
 /// Stands for a name that depends on what a macro is given.
 const ANYTHING: &str = "";
@@ -131,11 +134,11 @@ fn replacements<'a>(word: &'a str, macros: &[Macro<'a>]) -> Option<Vec<&'a str>>
     while let Some(&word) = found.get(next) {
         next += 1;
         let mut bodies: Vec<_> = macros.iter().filter(|m| m.name == word).map(|m| (m.parameter, m.body)).collect();
-        if matches!(word, "linux" | "unix") {
+        if BUILT_IN.split_whitespace().any(|name| name == word) {
             bodies.push((None, "1"));
         }
         // Clang may define it, except for glibc's names such as `__fcntl_time64`.
-        if word.starts_with('_') && !word.ends_with("_time64") {
+        if word.starts_with("TARGET_") || word.starts_with('_') && !word.ends_with("_time64") {
             return None;
         }
         for (parameter, body) in bodies {

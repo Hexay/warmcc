@@ -3,23 +3,23 @@
 //! See LLVM's `docs/BitCodeFormat.rst` and `llvm/Bitcode/LLVMBitCodes.h`.
 
 use crate::bitcode::{blocks, strings};
-use crate::symbols::{Content, part};
+use crate::symbols::{Content, Symbol, part};
 use std::collections::HashMap;
 
 const MODULE: usize = 8;
 const CONSTANTS: usize = 11;
 
-/// The variables that other objects may define too. `None` if this is not understood.
-pub fn shared(bitcode: &[u8]) -> Option<Vec<(&[u8], Content)>> {
+/// All variables that it defines. `None` if this is not understood.
+pub fn all(bitcode: &[u8]) -> Option<Vec<Symbol<'_>>> {
     let names = strings(bitcode)?;
     let mut found = Vec::new();
     for (_, width, block) in blocks(bitcode)?.into_iter().filter(|(kind, ..)| *kind == MODULE) {
-        found.extend(shared_in_module(block, width, names)?);
+        found.extend(in_module(block, width, names)?);
     }
     Some(found)
 }
 
-fn shared_in_module<'a>(block: &[u8], width: usize, names: &'a [u8]) -> Option<Vec<(&'a [u8], Content)>> {
+fn in_module<'a>(block: &[u8], width: usize, names: &'a [u8]) -> Option<Vec<Symbol<'a>>> {
     const VERSION: u64 = 1;
     const VARIABLE: u64 = 7;
     /// Functions, and other names for something.
@@ -28,6 +28,7 @@ fn shared_in_module<'a>(block: &[u8], width: usize, names: &'a [u8]) -> Option<V
     const IS_CONSTANT: u64 = 1;
     /// Weak or link-once, now and as they were written long ago.
     const SHARED: [u64; 8] = [1, 4, 10, 11, 16, 17, 18, 19];
+    const OWN: [u64; 2] = [3, 9];
     const TYPE: u64 = 1;
     const NULL: u64 = 2;
     let (mut has_version, mut values, mut found) = (false, 0, Vec::new());
@@ -39,8 +40,8 @@ fn shared_in_module<'a>(block: &[u8], width: usize, names: &'a [u8]) -> Option<V
         [VARIABLE, at, len, _, flags, value, linkage, ..] if has_version => {
             values += 1;
             let name = part(names, usize::try_from(at).ok()?, usize::try_from(len).ok()?)?;
-            if value != 0 && SHARED.contains(&linkage) {
-                found.push((name, flags & IS_CONSTANT != 0, value - 1));
+            if value != 0 && (SHARED.contains(&linkage) || OWN.contains(&linkage)) {
+                found.push((name, SHARED.contains(&linkage), flags & IS_CONSTANT != 0, value - 1));
             }
             Some(())
         }
@@ -68,7 +69,16 @@ fn shared_in_module<'a>(block: &[u8], width: usize, names: &'a [u8]) -> Option<V
         false if zeroes.binary_search(&value).is_ok() => Content::Zero,
         false => Content::Value,
     };
-    Some(found.into_iter().map(|(name, is_constant, value)| (name, content(is_constant, value))).collect())
+    let read = |(name, is_shared, is_constant, value): (_, bool, _, _)| {
+        let content = content(is_constant, value);
+        Symbol {
+            name,
+            is_undefined: false,
+            shared: is_shared.then_some(content),
+            is_own_zero: !is_shared && content == Content::Zero,
+        }
+    };
+    Some(found.into_iter().map(read).collect())
 }
 
 struct Bits<'a> {
@@ -269,9 +279,9 @@ mod tests {
             let object = std::fs::read(dir.join("a.o")).unwrap();
             let bitcode = unwrapped(&object).unwrap();
             for cut in 0..bitcode.len().min(5000) {
-                shared(&bitcode[..cut]);
+                all(&bitcode[..cut]);
             }
-            let found = shared(bitcode).unwrap();
+            let found: Vec<_> = all(bitcode).unwrap().into_iter().filter_map(|s| Some((s.name, s.shared?))).collect();
             let find = |name: &str| found.iter().find(|(n, _)| n.ends_with(name.as_bytes())).map(|(_, p)| *p);
             assert_eq!(["fixed", "5inner"].map(find), [Some(Content::Fixed); 2], "{flags:?}");
             assert_eq!(["set", "address"].map(find), [Some(Content::Value); 2], "{flags:?}");

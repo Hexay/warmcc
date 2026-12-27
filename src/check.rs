@@ -162,17 +162,20 @@ impl Job {
     /// This catches clang running initialisers from a PCH in the wrong order: see docs/clang-init-order.md.
     /// Leaves the non-system headers in `user.d`.
     fn behaves_the_same(&self, dir: &Path, len: usize) -> io::Result<bool> {
+        let probe = dir.join("started.cc");
+        fs::write(&probe, [&fs::read(dir.join("probe.cc"))?, startup::FOLLOWERS.as_bytes()].concat())?;
         let run = |c: &mut Command| {
             c.args(["-w", "-g0", "-Xclang", "-disable-llvm-passes", "-S", "-emit-llvm", "-o", "-", "-x", "c++"]);
-            c.args(self.in_place_of_source(&dir.join("probe.cc"))).output().and_then(if_ok)
+            c.args(self.in_place_of_source(&probe)).output().and_then(if_ok)
         };
         let mut cold = self.clang();
         cold.args(self.forced_includes()).args(["-MMD", "-MT", "x", "-MF"]).arg(dir.join("user.d"));
         let warm = run(self.clang().args(warm_flags(dir, len)?))?;
         let (Some(cold), Some(warm)) = (run(&mut cold)?, warm) else { return Ok(false) };
+        fs::remove_file(&probe)?;
         startup::save(dir, &String::from_utf8_lossy(&cold.stdout))?;
-        let starts_nothing = !contains(&warm.stdout, "@llvm.global_ctors") && !contains(&warm.stdout, "@__tls_init");
-        Ok(warm.stdout == cold.stdout || (instantiates_early() && starts_nothing))
+        let starts_nothing = || startup::only_followers(&String::from_utf8_lossy(&warm.stdout));
+        Ok(warm.stdout == cold.stdout || (instantiates_early() && starts_nothing()))
     }
 
     /// Looks for the macro pragmas that neither preprocessed text nor a PCH shows. Leaves the macros that clang warns

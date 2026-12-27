@@ -3,6 +3,7 @@
 mod answers;
 mod args;
 mod attributes;
+mod background;
 mod bitcode;
 mod cache;
 mod check;
@@ -56,12 +57,11 @@ mod whole;
 
 use args::Compile;
 use cache::{Cache, Entry};
-use slots::Slot;
 use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 use warm::Job;
 
@@ -77,13 +77,11 @@ With CMake: -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_COMPILER_LAUNCHER=warmcc
 ";
 
 /// Set for the detached process that prepares a preamble.
-const BUILD_ONLY: &str = "WARMCC_INTERNAL_BUILD";
-
 pub const WARM_FAILED: &str = "warm compile failed";
 
 fn main() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let build_only = std::env::var_os(BUILD_ONLY).is_some();
+    let build_only = background::is_background();
     match argv.first().and_then(|a| a.to_str()) {
         None if argv.is_empty() => {
             eprint!("{HELP}");
@@ -100,7 +98,7 @@ fn main() -> ExitCode {
     }
     // Before anything is read, as the files can change while this waits.
     let slot = build_only.then(|| {
-        close_inherited_files();
+        background::close_inherited_files();
         slots::wait_for_one()
     });
     let prepared = match args::parse(&argv) {
@@ -109,7 +107,7 @@ fn main() -> ExitCode {
         Err(why) => Err(why),
     };
     match prepared {
-        Ok((cache, job)) if build_only => build(&cache, &job, slot.flatten()),
+        Ok((cache, job)) if build_only => background::build(&cache, &job, slot.flatten()),
         Ok((cache, job)) => compile(&argv, &cache, &job),
         Err(_) if build_only => ExitCode::SUCCESS,
         Err(why) => {
@@ -167,19 +165,6 @@ fn prepare(compile: Compile) -> Result<(Cache, Job), String> {
     Ok((cache, Job::new(compile, &id)?))
 }
 
-fn build(cache: &Cache, job: &Job, slot: Option<Slot>) -> ExitCode {
-    // Another process may have done it meanwhile.
-    if slot.as_ref().is_some_and(|s| s.waited) && cache.load(&job.key).is_some_and(|e| is_current(job, &e)) {
-        return ExitCode::SUCCESS;
-    }
-    let started = Instant::now();
-    let slot = slot.ok_or("busy".to_owned());
-    let outcome = slot.and_then(|_slot| job.build(cache).map_err(|e| e.to_string()));
-    cache.set_discarded(&job.key, 0);
-    history::record(Some(cache), "build", &outcome.unwrap_or_else(|e| e), &job.compile.source, started.elapsed());
-    ExitCode::SUCCESS
-}
-
 fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
     let started = Instant::now();
     let entry = cache.load(&job.key);
@@ -226,24 +211,23 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
     } else if status.success() && discarded && !is_new {
         cache.set_discarded(&job.key, cache.discarded(&job.key) + 1);
     }
+    if status.success() && why == startup::STARTED {
+        background::start(argv, true);
+    }
     if let Some(number) = status.signal() {
         child::die_by(number);
     }
     ExitCode::from(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8)
 }
 
-fn is_current(job: &Job, entry: &Entry) -> bool {
-    entry.is_fresh() && job.plan_id() == entry.plan && entry.dir.as_ref().is_none_or(|dir| whole::is_whole(dir))
-}
-
 fn try_warm(argv: &[OsString], cache: &Cache, job: &Job, entry: Option<&Entry>) -> Result<(), &'static str> {
     let edited = cache.source_was_edited(&job.file_key, &warm::hash(&[&job.source]));
-    let header_changed = entry.is_some_and(|e| !is_current(job, e));
+    let header_changed = entry.is_some_and(|e| !background::is_current(job, e));
     let Some(entry) = entry.filter(|_| !header_changed) else {
         // Someone is working on this file: its text changed, or it was warm until a header did.
         let warming = edited || (header_changed && cache.used_recently(&job.key));
         if warming {
-            build_in_background(argv);
+            background::start(argv, false);
         }
         return Err(if warming { "cold, warming" } else { "cold" });
     };
@@ -256,31 +240,4 @@ fn try_warm(argv: &[OsString], cache: &Cache, job: &Job, entry: Option<&Entry>) 
         return Err("discarded too often");
     }
     job.compile_warm(cache, entry, dir).inspect(|()| cache.set_discarded(&job.key, 0))
-}
-
-/// A pipe held open here would keep the build tool waiting for a compile that has finished.
-fn close_inherited_files() {
-    unsafe extern "C" {
-        fn close(fd: i32) -> i32;
-    }
-    let names = std::fs::read_dir("/dev/fd").into_iter().flatten().flatten().map(|e| e.file_name());
-    let open: Vec<i32> = names.filter_map(|n| n.to_str()?.parse().ok()).collect();
-    for fd in open.into_iter().filter(|fd| *fd > 2) {
-        // SAFETY: runs before this process opens any file it keeps.
-        unsafe { close(fd) };
-    }
-}
-
-/// Detached with no inherited pipes, so the build tool does not wait for it.
-fn build_in_background(argv: &[OsString]) {
-    let Ok(exe) = std::env::current_exe() else { return };
-    let _ = Command::new("nice")
-        .arg(exe)
-        .args(argv)
-        .env(BUILD_ONLY, "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn();
 }
