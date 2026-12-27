@@ -58,8 +58,11 @@ pub fn macros_that_ask<'a>(macros: &[Macro<'a>]) -> BTreeSet<&'a str> {
     }
 }
 
+/// Stands for a name that depends on what a macro is given.
+const ANYTHING: &str = "";
+
 /// What a line asks about other than a plain file name: `NAME` in `#if __has_include(NAME)`, or in a macro for it.
-pub fn questions<'a>(line: &'a str, asking: &BTreeSet<&str>, macros: &[Macro]) -> Vec<&'a str> {
+pub fn questions<'a>(line: &'a str, asking: &BTreeSet<&str>) -> Vec<&'a str> {
     let known = Macro::read(line);
     let text = match &known {
         Some(m) => m.body,
@@ -75,37 +78,76 @@ pub fn questions<'a>(line: &'a str, asking: &BTreeSet<&str>, macros: &[Macro]) -
         let Some(asked) = after.strip_prefix('(').filter(|_| asking.contains(word)).map(str::trim_start) else {
             continue;
         };
-        let asked = &asked[..asked.find(')').unwrap_or(asked.len())];
+        let asked = asked[..asked.find(')').unwrap_or(asked.len())].trim();
         let made_from_parameter = |p: &str| !p.is_empty() && asked.split(|c| !is_word(c)).any(|w| w == p);
         match header_name(asked) {
-            Some((name, quoted)) if !parameter.is_some_and(made_from_parameter) => {
+            Some(_) if parameter.is_some_and(made_from_parameter) => out.push(ANYTHING),
+            Some((_, quoted)) => {
                 let is_direct = known.is_none() && QUESTIONS.contains(&word);
-                out.extend((!is_direct && !quoted && has_macro(name, macros)).then_some(asked.trim()));
+                out.extend((!is_direct && !quoted).then_some(asked));
             }
-            _ if parameter == Some(asked.trim()) => {}
-            _ => out.push(asked.trim()),
+            None if parameter == Some(asked) => {}
+            None => out.push(asked),
         }
     }
     out
 }
 
-/// Whether clang may put something else for a word in `<conf/BOARD.h>`, as it does if a macro holds that name.
-fn has_macro(name: &str, macros: &[Macro]) -> bool {
-    let is_built_in = |w: &str| w.starts_with('_') || matches!(w, "linux" | "unix");
-    name.split(|c| !is_word(c)).any(|w| is_built_in(w) || macros.iter().any(|m| m.name == w))
-}
-
-/// The file names that a macro can stand for. `None` if they cannot be worked out.
-pub fn meanings<'a>(name: &str, macros: &[Macro<'a>], depth: u32) -> Option<Vec<&'a str>> {
+/// The file names that a macro, or a name given to one, can stand for. `None` if they cannot be worked out.
+pub fn meanings(name: &str, macros: &[Macro], depth: u32) -> Option<Vec<String>> {
+    match header_name(name) {
+        Some((_, true)) => return Some(vec![name.to_owned()]),
+        Some((name, false)) => return spellings(name, macros),
+        None => {}
+    }
     let defined: Vec<_> = macros.iter().filter(|m| m.name == name && m.parameter.is_none()).collect();
     if defined.is_empty() || depth > 8 {
         return None;
     }
-    let each = defined.into_iter().map(|m| match header_name(m.body) {
-        Some((name, quoted)) => (quoted || !has_macro(name, macros)).then(|| vec![m.body]),
-        None => meanings(m.body, macros, depth + 1),
-    });
+    let each = defined.into_iter().map(|m| meanings(m.body, macros, depth + 1));
     each.collect::<Option<Vec<_>>>().map(|all| all.concat())
+}
+
+/// Clang replaces words in `<conf/BOARD.h>` that are macros, unless `__has_include` is given the name directly.
+fn spellings(name: &str, macros: &[Macro]) -> Option<Vec<String>> {
+    let mut all = vec!["<".to_owned()];
+    for piece in name.split_inclusive(|c| !is_word(c)) {
+        let word = piece.trim_end_matches(|c| !is_word(c));
+        let words = replacements(word, macros)?;
+        let longer =
+            |start: &String| words.iter().map(|w| [start, *w, &piece[word.len()..]].concat()).collect::<Vec<_>>();
+        all = all.iter().flat_map(longer).collect();
+        if all.len() > 64 {
+            return None;
+        }
+    }
+    Some(all.into_iter().map(|name| name + ">").collect())
+}
+
+/// A word and all that it can become. `None` if that may be more than a word.
+fn replacements<'a>(word: &'a str, macros: &[Macro<'a>]) -> Option<Vec<&'a str>> {
+    let mut found = vec![word];
+    let mut next = 0;
+    while let Some(&word) = found.get(next) {
+        next += 1;
+        let mut bodies: Vec<_> = macros.iter().filter(|m| m.name == word).map(|m| (m.parameter, m.body)).collect();
+        if matches!(word, "linux" | "unix") {
+            bodies.push((None, "1"));
+        }
+        // Clang may define it, except for glibc's names such as `__fcntl_time64`.
+        if word.starts_with('_') && !word.ends_with("_time64") {
+            return None;
+        }
+        for (parameter, body) in bodies {
+            if parameter.is_some() || body.is_empty() || !body.chars().all(is_word) {
+                return None;
+            }
+            if !found.contains(&body) {
+                found.push(body);
+            }
+        }
+    }
+    Some(found)
 }
 
 /// The name in `"name"` or `<name>`, and whether it was quoted.

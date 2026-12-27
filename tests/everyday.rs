@@ -32,14 +32,18 @@ fn a_framework_found_earlier_is_noticed() {
 }
 
 #[test]
-fn a_name_with_a_macro_inside_is_refused() {
-    let header = format!("#define BOARD uno\n#define CONFIG <conf/BOARD.h>\n#if __has_include(CONFIG)\n{ANSWER}");
-    let p = project("macro-inside", &["-Iinc"], &header);
-    p.warm_up_expecting("refused at #include \"h.h\"");
-    p.write("inc/conf/uno.h", "");
-    p.body(BODY);
-    p.warmcc();
-    p.assert_same_object();
+fn a_new_file_is_noticed_under_a_name_with_a_macro_inside() {
+    let board = "#define BOARD uno\n#define CONFIG <conf/BOARD.h>\n#if __has_include(CONFIG)\n";
+    // As in fmt, with glibc's `#define fcntl fcntl64`.
+    let posix = "#include <fcntl.h>\n#define fcntl fcntl64\n#define HAS(x) __has_include(x)\n#if HAS(<conf/fcntl.h>)\n";
+    for (name, question, file) in [("board", board, "uno.h"), ("posix", posix, "fcntl64.h")] {
+        let p = project(name, &["-Iinc"], &format!("{question}{ANSWER}"));
+        p.write("inc/conf/other.h", "");
+        p.warm_up();
+        p.assert_warm_and_same(BODY);
+        p.write(&format!("inc/conf/{file}"), "");
+        assert_plain_and_same(&p, BODY, "cold, warming");
+    }
 }
 
 #[test]

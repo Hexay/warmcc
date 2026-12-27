@@ -92,7 +92,7 @@ impl Consulted {
         // Old spellings of `#` and of the backslash at the end of a line.
         out.unclear |= clean().any(|(_, t)| t.contains("??=") || t.contains("??/"));
         for (beside, text) in clean() {
-            for question in text.lines().flat_map(|line| questions(line, &asking, &macros)) {
+            for question in text.lines().flat_map(|line| questions(line, &asking)) {
                 let names = meanings(question, &macros, 0);
                 out.unclear |= names.is_none();
                 for name in names.into_iter().flatten() {
@@ -173,10 +173,17 @@ mod tests {
         assert!(ask("#define NAME MAKE(x)\n#elif __has_include(NAME)\n").unclear);
         let wrapped = ask("#define H_(x) __has_include(x)\n#define H(x) H_(x)\n#define N \"no/a.h\"\n#if H(N)\n");
         assert!(wrapped.absent.contains("src/no") && !wrapped.unclear);
-        let part = "#define B uno\n#define C <no/B.h>\n";
-        assert!(ask(&format!("{part}#if __has_include(C)\n")).unclear);
-        assert!(ask(&format!("{part}#define HAS(x) __has_include(x)\n#if HAS(<no/B.h>)\n")).unclear);
-        assert!(ask(&format!("{part}#define HAS __has_include(<no/B.h>)\n")).unclear);
+        let part = "#define B b\n#define b uno\n#define C <src/B.h>\n";
+        for line in [
+            "#if __has_include(C)",
+            "#define HAS(x) __has_include(x)\n#if HAS(<src/B.h>)",
+            "#define H __has_include(<src/B.h>)",
+        ] {
+            let found = ask(&format!("{part}{line}\n"));
+            assert!(!found.unclear && found.absent.contains("src/src"), "{line}");
+            assert!(ask(&format!("{part}#define uno a.b\n{line}\n")).unclear, "{line}");
+            assert!(ask(&format!("{part}#define uno __riscv_v\n{line}\n")).unclear, "{line}");
+        }
         assert!(!ask(&format!("{part}#if __has_include(<no/B.h>) || __has_include(\"B.h\")\n")).unclear);
         assert!(ask("??=if __has_??/\ninclude(<a.h>)\n").unclear && !ask("// what??/\n").unclear);
         assert!(ask("%: if __has_include(NAME)\n").unclear);
