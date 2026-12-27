@@ -60,6 +60,25 @@ fn template_variables_that_only_the_source_uses_are_set_in_order() {
     assert_same("own", own, "static int early = twice(D<int>::m);\nint k() { return early + D<int>::m; }");
 }
 
+/// Clang writes less about variables for macOS.
+#[test]
+fn headers_are_reused_for_macos() {
+    let flags = &["-std=c++20", "-w", "-target", "arm64-apple-macosx14"];
+    let used =
+        "template <class T> struct B { static inline int n = next_id(); };\ninline int id() { return B<int>::n; }\n";
+    let p = project(
+        "twentieth-mac",
+        flags,
+        &format!("{HEADER}{used}static int own = cores();\ninline int other = cores();\n"),
+    );
+    p.warm_up();
+    p.body("int k() { return id(); }");
+    p.warmcc();
+    p.assert_warm_and_same("int k() { return id() + own; }");
+    let late = "template <class T> struct B { static inline const int n = length(text); };\ninline int id() { return B<int>::n; }\n";
+    project("twentieth-mac-late", flags, &format!("{HEADER}{late}")).warm_up_expecting("refused at #include \"h.h\"");
+}
+
 /// As in Asio, where every file has such a variable.
 #[test]
 fn headers_are_reused_if_their_template_variables_have_an_effect() {

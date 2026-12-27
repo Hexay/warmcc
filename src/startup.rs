@@ -125,22 +125,25 @@ impl Initializer<'_> {
 
 /// How many there are that clang sets in the order of the text.
 fn in_order(all: &[Initializer]) -> usize {
-    all.iter().filter(|i| !i.is_of_template() && i.variable != "warmcc_last").count()
+    all.iter().filter(|i| !i.is_of_template() && !i.variable.ends_with("warmcc_last")).count()
 }
 
 fn initializers(code: &str) -> Vec<Initializer<'_>> {
     let variables = variables(code);
     let pure = pure_attributes(code);
-    let (mut found, mut function) = (Vec::new(), None);
+    let (mut found, mut function, mut guard) = (Vec::new(), None, None);
     for line in code.lines() {
         if line.starts_with("define ") {
             function = symbol(line).filter(|name| name.starts_with(INITIALIZER)).map(|name| (name, false, Vec::new()));
         } else if let Some((name, has_effect, names)) = &mut function {
             let words = line.split([' ', ',', '(', ')']).filter_map(|word| word.strip_prefix('@'));
-            names.extend(words.map(|w| w.trim_matches('"')).filter(|w| is_of_template(w)));
+            let words: Vec<_> = words.map(|w| w.trim_matches('"')).collect();
+            // For macOS, clang names the variable only here.
+            guard = guard.or(words.iter().find(|w| w.starts_with("_ZGV")).copied());
+            names.extend(words.into_iter().filter(|w| is_of_template(w)));
             *has_effect |= is_call(line) && !line.split([' ', ',']).any(|word| pure.contains(word));
             if line == "}" {
-                let variable = variables.get(name).copied().unwrap_or_default();
+                let variable = variables.get(name).copied().or(guard.take()).unwrap_or_default();
                 names.extend(Some(variable).filter(|v| is_of_template(v)));
                 found.push(Initializer { variable, has_effect: *has_effect, names: std::mem::take(names) });
                 function = None;
@@ -224,6 +227,8 @@ mod tests {
         assert_eq!(look(&pure), [(true, false)]);
         assert_eq!(look(&pure.replace("#4\n}", "#4\n  call void @g() #5\n}")), [(true, true)]);
         assert_eq!(in_order(&initializers(&code("@warmcc_last", call))), 0);
+        let mac = "  store i8 1, ptr @_ZGVN1AIiE1nE, align 8";
+        assert_eq!(look(&code("null", mac).replace("ptr @null", "ptr null")), [(true, false)]);
         assert!(look("define void @f() {\n  call void @g()\n}\n").is_empty());
     }
 
