@@ -42,7 +42,7 @@ impl Job {
         headers.extend(present.map(|path| Header { path, stamp: Some(ANY.into()), kind: Kind::Unlisted }));
         // A new or changed configuration file shows in the plan.
         let configured = search.config_files.iter().any(|f| !args::is_plain_config(Path::new(f)));
-        Ok(Inputs { headers, unclear: consulted.unclear || configured })
+        Ok(Inputs { headers, unclear: consulted.unclear || configured || search.has_header_map })
     }
 
     pub fn source_dir(&self) -> &Path {
@@ -50,10 +50,11 @@ impl Job {
     }
 }
 
-/// Where the directories that flags name really are, if a symlink leads there, because it can change unnoticed.
+/// Where the directories that flags or the environment name really are, if a symlink leads there, because it can change unnoticed.
 pub fn linked_directories(flags: &[String]) -> Vec<Option<PathBuf>> {
     let here = std::env::current_dir().unwrap_or_default();
-    let real =
-        |d: &str| Path::new(d).canonicalize().ok().filter(|r| *r != here.join(d).components().collect::<PathBuf>());
-    args::directories(flags).into_iter().map(real).collect()
+    let real = |d: PathBuf| d.canonicalize().ok().filter(|r| *r != here.join(&d).components().collect::<PathBuf>());
+    let named: Vec<_> = ["CPATH", "CPLUS_INCLUDE_PATH"].iter().filter_map(std::env::var_os).collect();
+    let named = named.iter().flat_map(std::env::split_paths);
+    args::directories(flags).into_iter().map(PathBuf::from).chain(named).map(real).collect()
 }

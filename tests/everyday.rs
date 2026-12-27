@@ -1,0 +1,101 @@
+//! What a review of everyday use found: files that appear where warmcc did not look, and many files edited at once.
+
+#[allow(dead_code)]
+mod common;
+
+use common::{assert_plain_and_same, project};
+use std::fs;
+use std::process::Command;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+const BODY: &str = "int k() { return HAS_IT; }";
+const ANSWER: &str = "#define HAS_IT 1\n#else\n#define HAS_IT 0\n#endif\n";
+
+#[test]
+fn a_new_framework_is_noticed() {
+    let p = project("framework", &["-F", "F"], &format!("#if __has_include(<Audio/audio.h>)\n{ANSWER}"));
+    p.warm_up();
+    p.assert_warm_and_same(BODY);
+    p.write("F/Audio.framework/Headers/audio.h", "");
+    assert_plain_and_same(&p, BODY, "cold, warming");
+}
+
+#[test]
+fn a_framework_found_earlier_is_noticed() {
+    let p = project("framework-first", &["-F", "A", "-F", "B"], "#include <Foo/h.h>\n");
+    p.write("B/Foo.framework/Headers/h.h", "#define HAS_IT 2\n");
+    p.warm_up();
+    p.assert_warm_and_same(BODY);
+    p.write("A/Foo.framework/Headers/h.h", "#define HAS_IT 3\n");
+    assert_plain_and_same(&p, BODY, "cold, warming");
+}
+
+#[test]
+fn a_name_with_a_macro_inside_is_refused() {
+    let header = format!("#define BOARD uno\n#define CONFIG <conf/BOARD.h>\n#if __has_include(CONFIG)\n{ANSWER}");
+    let p = project("macro-inside", &["-Iinc"], &header);
+    p.warm_up_expecting("refused at #include \"h.h\"");
+    p.write("inc/conf/uno.h", "");
+    p.body(BODY);
+    p.warmcc();
+    p.assert_same_object();
+}
+
+#[test]
+fn a_waiting_build_ends_with_the_cache() {
+    let dir = std::env::temp_dir().join(format!("warmcc-e2e-{}-waiting", std::process::id()));
+    let slots = dir.join("cache/slots");
+    fs::create_dir_all(&slots).unwrap();
+    let running = fs::File::create(slots.join("0")).unwrap();
+    running.lock().unwrap();
+    let source = format!("waiting-{}.cc", std::process::id());
+    for body in ["int first;", "int second;"] {
+        fs::write(dir.join(&source), format!("#include <cstddef>\n{body}\n")).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_warmcc"));
+        c.args(["clang++", "-c", &source]).current_dir(&dir).env("WARMCC_JOBS", "1");
+        assert!(c.env("WARMCC_DIR", dir.join("cache")).status().unwrap().success());
+    }
+    let waits = || Command::new("pgrep").args(["-f", &source]).output().unwrap().status.success();
+    sleep(Duration::from_millis(500));
+    assert!(waits());
+    fs::remove_dir_all(&dir).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while waits() {
+        assert!(Instant::now() < deadline, "still waiting");
+        sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn files_edited_together_are_all_warm_the_next_time() {
+    let dir = std::env::temp_dir().join(format!("warmcc-e2e-{}-together", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("h.h"), "inline int f() { return 1; }\n").unwrap();
+    let log = || fs::read_to_string(dir.join("log")).unwrap_or_default();
+    let compile_all = |edit: &str| {
+        for i in 0..6 {
+            let name = format!("{i}.cc");
+            fs::write(dir.join(&name), format!("#include \"h.h\"\nint k{i}() {{ return f(); }}\n{edit}\n")).unwrap();
+            let mut c = Command::new(env!("CARGO_BIN_EXE_warmcc"));
+            c.args(["clang++", "-c", &name]).current_dir(&dir).env("WARMCC_JOBS", "1");
+            c.env("WARMCC_DIR", dir.join("cache")).env("WARMCC_LOG", dir.join("log"));
+            assert!(c.status().unwrap().success());
+        }
+    };
+    let count = |start: &str| log().lines().filter(|l| l.starts_with(start)).count();
+    let wait_for = |builds: usize| {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while count("build\t") < builds {
+            assert!(Instant::now() < deadline, "{}", log());
+            sleep(Duration::from_millis(50));
+        }
+    };
+    sleep(Duration::from_millis(20));
+    compile_all("int first;");
+    compile_all("int second;");
+    wait_for(6);
+    compile_all("int third;");
+    assert_eq!(count("warm\t"), 6, "{}", log());
+    fs::remove_dir_all(&dir).unwrap();
+}

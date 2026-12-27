@@ -43,12 +43,11 @@ const KEYED_ENV: &[&str] = &[
 
 /// Why a warm compile was thrown away: clang then forgets the include guard, and the first name.
 pub const SECOND_NAME: &str = "reaches a header by a second name";
-
 const CHANGES_ANSWER: &str = "changes the answer of a concept";
 const MARKED_NAME: &str = "uses a name that a header marks";
 const UNUSED_FIELD: &str = "a private field may be unused";
 
-/// Why a warm compile was thrown away although it worked; see `names`.
+/// See `names`.
 pub const NEW_NAMES: &str = "new symbol names";
 
 /// Opt-in: faster, but Clang then emits templates in another order, so objects are no longer byte-identical.
@@ -200,7 +199,7 @@ impl Job {
         c.args(warm_flags(dir, entry.preamble_len).map_err(|_| "cache cleared")?);
         let paths = Paths::load(dir).map_err(|_| "cache cleared")?;
         let coloured = messages::coloured(&self.compile.shared);
-        c.args(coloured.then_some("-fcolor-diagnostics"));
+        c.args((coloured == Some(true)).then_some("-fcolor-diagnostics"));
         c.args(columns.map(|c| format!("-fmessage-length={c}")));
         let (started, len) = (SystemTime::now(), entry.preamble_len);
         let asked_before = self.asked_before(dir, len);
@@ -279,13 +278,14 @@ impl Job {
         let (name, end) = (self.compile.source.to_string_lossy(), preamble::first_word_end(&self.source, len));
         let fresh = messages::without_preamble(&restored, &name);
         let early = messages::begin_early(&saved_warnings, &fresh, &name, end);
-        if early || messages::differ(&saved_warnings, &fresh) || messages::can_be_wrong(&fresh, &name) {
+        let unclear = coloured.is_none() && !(saved_warnings.is_empty() && fresh.is_empty());
+        if early || unclear || messages::differ(&saved_warnings, &fresh) || messages::can_be_wrong(&fresh, &name) {
             return Err("warnings would read differently");
         }
         let shown = io::stdout()
             .write_all(&out.stdout)
             .and_then(|()| io::stdout().flush())
-            .and_then(|()| io::stderr().write_all(&messages::join(&saved_warnings, &fresh, coloured)));
+            .and_then(|()| io::stderr().write_all(&messages::join(&saved_warnings, &fresh, coloured == Some(true))));
         shown.map_err(|_| "output closed")
     }
 

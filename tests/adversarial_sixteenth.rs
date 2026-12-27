@@ -90,7 +90,7 @@ fn a_member_of_a_template_may_leave_no_symbol() {
 #[test]
 fn warnings_before_the_first_word_keep_their_place() {
     let header = "inline void f() noexcept { throw 1; }\n";
-    let p = project("first-word", &["-std=c++17", "-Wall", "-fno-diagnostics-show-option"], header);
+    let p = project("first-word", &["-std=c++17", "-Wall"], header);
     p.warm_up();
     for body in ["/* a /* */ int k;", "\n/* a\n/* */\nint k;"] {
         assert_plain_and_same(&p, body, "warnings would read differently");

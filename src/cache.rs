@@ -155,7 +155,8 @@ impl Cache {
     /// Deletes everything warmcc made, and nothing else that may be in the directory.
     pub fn clear(&self) -> io::Result<()> {
         for part in PARTS {
-            fs::remove_dir_all(self.root.join(part))?;
+            // A waiting build may put a file back meanwhile.
+            fs::remove_dir_all(self.root.join(part)).or_else(|_| fs::remove_dir_all(self.root.join(part)))?;
         }
         for file in ["history", "history.old"] {
             let _ = fs::remove_file(self.root.join(file));
@@ -246,11 +247,10 @@ impl Cache {
         !older_than(&self.root.join("entries").join(key), RECENT)
     }
 
-    /// Limits background builds across all processes to `WARMCC_JOBS`. Released when the file is dropped.
-    pub fn build_slot(&self) -> Option<File> {
-        let jobs = std::env::var("WARMCC_JOBS").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
-        (0..jobs).find_map(|i| {
-            let f = File::create(self.root.join("slots").join(i.to_string())).ok()?;
+    /// Locks one of `count` files that all processes share. Released when the file is dropped.
+    pub fn lock_one_of(&self, name: &str, count: usize) -> Option<File> {
+        (0..count).find_map(|i| {
+            let f = File::create(self.root.join("slots").join(format!("{name}{i}"))).ok()?;
             f.try_lock().ok().map(|_| f)
         })
     }

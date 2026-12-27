@@ -28,7 +28,7 @@ cmake -B build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_COMPILER_LAUNCHER=warmcc
 ```
 
 There is nothing to change in your project. The first two compiles of a file run at normal speed while warmcc learns
-its headers. Edits after that are fast.
+its headers. Edits after that are fast. Use it instead of ccache or sccache, not together with them.
 
 ## Results
 

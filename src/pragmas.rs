@@ -62,13 +62,16 @@ pub fn unsafe_one(preprocessed: &str) -> Option<String> {
 const PARTLY_LOST: [&str; 2] = ["\"-Wunused-macros", "\"-Weverything"];
 
 /// True if a header does something that a precompiled header forgets: writes the pragma that clang otherwise only
-/// prints, removes a macro that is built in, or turns on a warning about the macros of the source.
+/// prints, warns if another file is newer, removes a macro that is built in, or turns on a warning about the macros of the source.
 pub fn sets_state(header: &str) -> bool {
     header.contains("__set_pp_state")
         || header.lines().any(|line| {
             let turns_on = line.contains("diagnostic warning") || line.contains("diagnostic error");
             let undefined = line.trim_start().strip_prefix('#').and_then(|l| l.trim_start().strip_prefix("undef "));
-            (turns_on && PARTLY_LOST.iter().any(|w| line.contains(w))) || undefined.is_some_and(is_built_in)
+            let compares_ages = line.contains("ragma") && line.split(|c| !is_word(c)).any(|w| w == "dependency");
+            compares_ages
+                || (turns_on && PARTLY_LOST.iter().any(|w| line.contains(w)))
+                || undefined.is_some_and(is_built_in)
         })
 }
 

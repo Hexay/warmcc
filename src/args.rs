@@ -41,7 +41,7 @@ const REFUSED_PREFIXES: &str = "-Wp, -Wmax-tokens -Winclude-next-absolute-path -
     -fcxx-modules -fpch -fprebuilt-module -fprofile-arcs -ftest-coverage -fcoverage-mapping -fsyntax-only -fdebug-macro \
     -fcrash -ftime- -fsave- -foptimization-record -fstack-usage -fplugin -fpass-plugin -fproc-stat-report -fdump \
     -fdiagnostics-format -fdiagnostics-absolute-paths -fno-integrated-as -fembed-bitcode -fopenacc -fdiagnostics-show-hotness -frecord- -fworking-directory -fdebug-compilation-dir \
-    -ffile-compilation-dir -fapinotes -ffp-eval-method -fexperimental-new-constant -fno-show-source-location -gen-reproducer -gmodules -grecord";
+    -ffile-compilation-dir -fapinotes -ffp-eval-method -fexperimental-new-constant -fno-show-source-location -fno-diagnostics-show-option -gen-reproducer -gmodules -grecord";
 
 /// Followed by a directory that clang searches for headers.
 const DIRECTORY_FLAGS: &str = "-isystem -iquote -idirafter -iframework -cxx-isystem -stdlib++-isystem -I -F";
@@ -115,6 +115,10 @@ pub fn parse(argv: &[OsString]) -> Result<Compile, String> {
             }
             _ => sources.push(PathBuf::from(arg)),
         }
+    }
+    let wrappers = "ccache sccache distcc icecc";
+    if let Some(name) = out.compiler.file_name().and_then(|n| n.to_str()).filter(|n| one_of(wrappers, n)) {
+        return Err(format!("runs through {name}"));
     }
     let [source] = <[PathBuf; 1]>::try_from(sources).map_err(|s| format!("{} inputs", s.len()))?;
     if !is_cpp && !has_cpp_extension(&source) {
@@ -262,6 +266,7 @@ mod tests {
             ("clang++ -c a.c -o a.o", NOT_CPP),
             ("clang++ -x c -c a.cc -o a.o", NOT_CPP),
             ("clang++ -c a.cc b.cc", "2 inputs"),
+            ("/usr/bin/sccache clang++ -c a.cc -o a.o", "runs through sccache"),
             ("clang++ -E -c a.cc -o a.o", "flag -E"),
             ("clang++ -imacros x.h -c a.cc -o a.o", "2 inputs"),
             ("clang++ @a.rsp -c a.cc -o a.o", "flag @a.rsp"),

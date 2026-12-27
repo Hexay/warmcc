@@ -2,15 +2,16 @@
 
 use std::io::IsTerminal;
 
-/// Whether to colour messages, for compiler flags that may say so themselves.
-pub fn coloured(flags: &[String]) -> bool {
+/// Whether to colour messages, for compiler flags that may say so themselves. `None` in a terminal that is not known to
+/// have colours: some builds of Clang 23 use them all the same.
+pub fn coloured(flags: &[String]) -> Option<bool> {
     let unwanted = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-    let terminal =
-        std::io::stderr().is_terminal() && std::env::var_os("TERM").is_some_and(|t| t != "dumb") && !unwanted;
+    let is_known = std::env::var_os("TERM").is_some_and(|t| t != "dumb");
+    let terminal = if unwanted || !std::io::stderr().is_terminal() { Some(false) } else { is_known.then_some(true) };
     let asked = flags.iter().rev().find_map(|f| match f.as_str() {
         "-fdiagnostics-color=auto" => Some(terminal),
-        "-fcolor-diagnostics" | "-fdiagnostics-color" | "-fdiagnostics-color=always" => Some(true),
-        "-fno-color-diagnostics" | "-fno-diagnostics-color" | "-fdiagnostics-color=never" => Some(false),
+        "-fcolor-diagnostics" | "-fdiagnostics-color" | "-fdiagnostics-color=always" => Some(Some(true)),
+        "-fno-color-diagnostics" | "-fno-diagnostics-color" | "-fdiagnostics-color=never" => Some(Some(false)),
         _ => None,
     });
     asked.unwrap_or(terminal)
@@ -66,9 +67,9 @@ fn terminal_width() -> Option<usize> {
     (unsafe { ioctl(2, GET_SIZE, size.as_mut_ptr()) } == 0).then_some(size[1].into())
 }
 
-/// Whether a line comes close enough to the last column that clang might break or shorten it.
+/// Whether a line comes close enough to the last column that clang might break or shorten it. Clang 21 counts colour
+/// codes too.
 pub fn reach(text: &[u8], columns: usize) -> bool {
-    let text = without_colour(text);
     text.split(|b| *b == b'\n').any(|l| l.len() + 10 > columns)
 }
 
@@ -234,7 +235,7 @@ mod tests {
     #[test]
     fn follows_the_last_colour_flag() {
         let flags = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        assert!(coloured(&flags("-fno-color-diagnostics -g -fdiagnostics-color=always")));
-        assert!(!coloured(&flags("-fcolor-diagnostics -fno-color-diagnostics")));
+        assert_eq!(coloured(&flags("-fno-color-diagnostics -g -fdiagnostics-color=always")), Some(true));
+        assert_eq!(coloured(&flags("-fcolor-diagnostics -fno-color-diagnostics")), Some(false));
     }
 }

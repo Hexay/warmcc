@@ -70,7 +70,11 @@ source is compiled normally if a later header or a macro brings in either. See `
 
 **New files.** warmcc records where a new file would change what an `#include` or `__has_include` finds, and looks there
 before each reuse. It also compares everything on disk at the start and end of the background build. Headers that ask
-about a file name warmcc cannot work out are refused.
+about a file name warmcc cannot work out are refused, and so is everything if the search path has a header map, as Xcode
+writes them.
+
+**Many files at once.** Two background builds run at a time and up to 32 more wait for their turn. Each takes several
+times as long as a normal compile, at low priority.
 
 **Messages.** Warnings from the headers are saved and shown again. If they would be wrapped to fit the terminal, or
 would read differently together with the source's own, the file is compiled normally.
@@ -151,8 +155,10 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
   library that are not written as a concept. An answer that changes and changes back within a source is not noticed.
 - Code that uses a private or protected member without permission can be accepted if a template does it and the source
   reaches that template only through another name. A `requires` expression can then also say that it may.
-- With `-g`, a few declarations that nothing refers to are missing from the debug info, as with any Clang PCH.
-  Functions and the types they use are all there; `tools/debug_info.py` compares two object files.
+- With `-g`, what nothing refers to is missing from the debug info, as with any Clang PCH: unused types and functions,
+  `using` declarations and namespace aliases of headers. With standard headers that can be half of all entries. A debugger
+  steps and shows variables as usual, but does not know an alias. `tools/debug_info.py` compares two object files.
+- ccache and sccache cannot be combined with warmcc: behind it nothing is ever warm, and in front of it sccache fails.
 - Objects for Windows and WebAssembly are compiled normally, as warmcc does not read these formats.
 - With `-g`, headers beside the source can be listed under another directory entry. Clang builds that record their
   command line, such as Debian's Clang 18, record warmcc's extra arguments too.

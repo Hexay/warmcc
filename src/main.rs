@@ -16,6 +16,7 @@ mod declarations;
 mod declared;
 mod defined;
 mod deps;
+mod directory;
 mod emitted;
 mod fields;
 mod friends;
@@ -43,6 +44,7 @@ mod risks;
 mod scopes;
 mod search;
 mod skeleton;
+mod slots;
 mod startup;
 mod symbols;
 mod syntax;
@@ -54,6 +56,7 @@ mod whole;
 
 use args::Compile;
 use cache::{Cache, Entry};
+use slots::Slot;
 use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -95,13 +98,18 @@ fn main() -> ExitCode {
     if std::env::var_os("WARMCC_DISABLE").is_some() {
         return run_unmodified(&argv);
     }
+    // Before anything is read, as the files can change while this waits.
+    let slot = build_only.then(|| {
+        close_inherited_files();
+        slots::wait_for_one()
+    });
     let prepared = match args::parse(&argv) {
         Ok(compile) => prepare(compile),
         Err(why) if why == args::NOT_A_COMPILE || why == args::NOT_CPP => return run_unmodified(&argv),
         Err(why) => Err(why),
     };
     match prepared {
-        Ok((cache, job)) if build_only => build(&cache, &job),
+        Ok((cache, job)) if build_only => build(&cache, &job, slot.flatten()),
         Ok((cache, job)) => compile(&argv, &cache, &job),
         Err(_) if build_only => ExitCode::SUCCESS,
         Err(why) => {
@@ -159,10 +167,13 @@ fn prepare(compile: Compile) -> Result<(Cache, Job), String> {
     Ok((cache, Job::new(compile, &id)?))
 }
 
-fn build(cache: &Cache, job: &Job) -> ExitCode {
-    close_inherited_files();
+fn build(cache: &Cache, job: &Job, slot: Option<Slot>) -> ExitCode {
+    // Another process may have done it meanwhile.
+    if slot.as_ref().is_some_and(|s| s.waited) && cache.load(&job.key).is_some_and(|e| is_current(job, &e)) {
+        return ExitCode::SUCCESS;
+    }
     let started = Instant::now();
-    let slot = cache.build_slot().ok_or("busy".to_owned());
+    let slot = slot.ok_or("busy".to_owned());
     let outcome = slot.and_then(|_slot| job.build(cache).map_err(|e| e.to_string()));
     cache.set_discarded(&job.key, 0);
     history::record(Some(cache), "build", &outcome.unwrap_or_else(|e| e), &job.compile.source, started.elapsed());
@@ -221,11 +232,13 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
     ExitCode::from(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8)
 }
 
+fn is_current(job: &Job, entry: &Entry) -> bool {
+    entry.is_fresh() && job.plan_id() == entry.plan && entry.dir.as_ref().is_none_or(|dir| whole::is_whole(dir))
+}
+
 fn try_warm(argv: &[OsString], cache: &Cache, job: &Job, entry: Option<&Entry>) -> Result<(), &'static str> {
     let edited = cache.source_was_edited(&job.file_key, &warm::hash(&[&job.source]));
-    let header_changed = entry.is_some_and(|e| {
-        !e.is_fresh() || job.plan_id() != e.plan || e.dir.as_ref().is_some_and(|dir| !whole::is_whole(dir))
-    });
+    let header_changed = entry.is_some_and(|e| !is_current(job, e));
     let Some(entry) = entry.filter(|_| !header_changed) else {
         // Someone is working on this file: its text changed, or it was warm until a header did.
         let warming = edited || (header_changed && cache.used_recently(&job.key));

@@ -39,7 +39,8 @@ impl<'a> Macro<'a> {
 }
 
 pub fn directive(line: &str) -> &str {
-    line.trim_start().strip_prefix('#').unwrap_or_default().trim_start()
+    let line = line.trim_start();
+    ["#", "%:"].iter().find_map(|mark| line.strip_prefix(mark)).unwrap_or_default().trim_start()
 }
 
 /// The macros that ask whether a file exists, directly or through each other.
@@ -58,7 +59,7 @@ pub fn macros_that_ask<'a>(macros: &[Macro<'a>]) -> BTreeSet<&'a str> {
 }
 
 /// What a line asks about other than a plain file name: `NAME` in `#if __has_include(NAME)`, or in a macro for it.
-pub fn questions<'a>(line: &'a str, asking: &BTreeSet<&str>) -> Vec<&'a str> {
+pub fn questions<'a>(line: &'a str, asking: &BTreeSet<&str>, macros: &[Macro]) -> Vec<&'a str> {
     let known = Macro::read(line);
     let text = match &known {
         Some(m) => m.body,
@@ -77,12 +78,21 @@ pub fn questions<'a>(line: &'a str, asking: &BTreeSet<&str>) -> Vec<&'a str> {
         let asked = &asked[..asked.find(')').unwrap_or(asked.len())];
         let made_from_parameter = |p: &str| !p.is_empty() && asked.split(|c| !is_word(c)).any(|w| w == p);
         match header_name(asked) {
-            Some(_) if !parameter.is_some_and(made_from_parameter) => {}
+            Some((name, quoted)) if !parameter.is_some_and(made_from_parameter) => {
+                let is_direct = known.is_none() && QUESTIONS.contains(&word);
+                out.extend((!is_direct && !quoted && has_macro(name, macros)).then_some(asked.trim()));
+            }
             _ if parameter == Some(asked.trim()) => {}
             _ => out.push(asked.trim()),
         }
     }
     out
+}
+
+/// Whether clang may put something else for a word in `<conf/BOARD.h>`, as it does if a macro holds that name.
+fn has_macro(name: &str, macros: &[Macro]) -> bool {
+    let is_built_in = |w: &str| w.starts_with('_') || matches!(w, "linux" | "unix");
+    name.split(|c| !is_word(c)).any(|w| is_built_in(w) || macros.iter().any(|m| m.name == w))
 }
 
 /// The file names that a macro can stand for. `None` if they cannot be worked out.
@@ -92,7 +102,7 @@ pub fn meanings<'a>(name: &str, macros: &[Macro<'a>], depth: u32) -> Option<Vec<
         return None;
     }
     let each = defined.into_iter().map(|m| match header_name(m.body) {
-        Some(_) => Some(vec![m.body]),
+        Some((name, quoted)) => (quoted || !has_macro(name, macros)).then(|| vec![m.body]),
         None => meanings(m.body, macros, depth + 1),
     });
     each.collect::<Option<Vec<_>>>().map(|all| all.concat())
