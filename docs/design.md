@@ -170,6 +170,8 @@ warmcc's check cannot catch this, because it does not see the rest of the file. 
   constant whose value is only known further down.
 - With UndefinedBehaviorSanitizer, Clang 23 stores some type names twice, and fewer of them with warmcc. The program does
   the same; `tools/same_ir.py` shows this.
+- After a warning in a header, Clang 21 and later can show a note that belongs to a hidden warning, such as "unnamed type
+  used in template argument was declared here". With warmcc this note is missing.
 - Quoted source lines in messages have fewer colours. Some warnings about templates, such as `-Wunsafe-buffer-usage`,
   can come in another order.
 - With `-Weverything` or `-Wunused-macros`, headers after the source file's first `#define` are not reused.
