@@ -107,6 +107,10 @@ It is a young project, tested with Clang 18 to 23 on Linux and Apple Clang on ma
 works too. It does not speed up clean builds, the first compile after a header edit, or GCC. Each file's headers take 10
 to 35 MB of disk, 10 GB in total by default.
 
+Learning a file's headers takes 1 to 4 seconds of processor time in the background, and more for very large headers. You
+wait less from the next edit on, but it takes 10 to 20 edits to save as much processor time. If you mostly edit headers
+that many files include, warmcc does not help.
+
 [How it works, settings and known gaps](docs/design.md)
 
 ## License

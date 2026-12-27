@@ -60,7 +60,7 @@ use cache::{Cache, Entry};
 use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 use warm::Job;
@@ -138,12 +138,20 @@ fn run_unmodified(argv: &[OsString]) -> ExitCode {
     ExitCode::from(127)
 }
 
+fn find_compiler(name: &Path) -> Option<PathBuf> {
+    if name.components().count() > 1 {
+        return name.canonicalize().ok();
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .find_map(|d| d.join(name).canonicalize().ok().filter(|p| p.is_file()))
+}
+
 fn prepare(compile: Compile) -> Result<(Cache, Job), String> {
     let hidden = |name: &[u8]| name.starts_with(b"CC_PRINT_") || name == b"CCC_OVERRIDE_OPTIONS";
     if std::env::vars_os().any(|(name, _)| hidden(name.as_encoded_bytes())) {
         return Err("CC_PRINT_ or CCC_OVERRIDE_OPTIONS is set".into());
     }
-    let compiler = warm::find_compiler(&compile.compiler).ok_or("compiler not found")?;
+    let compiler = find_compiler(&compile.compiler).ok_or("compiler not found")?;
     let mut id = format!("{compiler:?} {}", deps::stamp(&compiler).ok_or("compiler not readable")?);
     let cache = Cache::open().map_err(|e| e.to_string())?;
     let is_clang = cache.is_clang(&warm::hash(&[id.as_bytes()]), || {
@@ -166,6 +174,7 @@ fn prepare(compile: Compile) -> Result<(Cache, Job), String> {
 }
 
 fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
+    let _compiling = slots::Compiling::start(cache);
     let started = Instant::now();
     let entry = cache.load(&job.key);
     let object = &job.compile.object;
@@ -181,6 +190,9 @@ fn compile(argv: &[OsString], cache: &Cache, job: &Job) -> ExitCode {
     // If this compile is stopped, the rejected object must not pass for its result.
     if discarded && object.is_file() {
         let _ = std::fs::remove_file(object);
+    }
+    if discarded {
+        history::record(Some(cache), "discarded", why, &job.compile.source, started.elapsed());
     }
     let started = Instant::now();
     let status = match child::status(Command::new(&argv[0]).args(&argv[1..]), object) {

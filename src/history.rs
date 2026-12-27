@@ -31,7 +31,8 @@ pub fn summary(cache: &Cache) -> String {
 }
 
 fn summarise(history: &str) -> String {
-    let (mut warm, mut warm_ms, mut plain, mut plain_ms, mut saved_ms) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut warm, mut warm_ms, mut plain, mut plain_ms) = (0u64, 0u64, 0u64, 0u64);
+    let (mut learned, mut learned_ms, mut saved_ms) = (0u64, 0u64, 0i64);
     let mut last_plain: HashMap<&str, u64> = HashMap::new();
     let mut reasons: HashMap<&str, u64> = HashMap::new();
     let mut blocked_by: HashMap<&str, &str> = HashMap::new();
@@ -42,14 +43,16 @@ fn summarise(history: &str) -> String {
         match what {
             "warm" => {
                 (warm, warm_ms) = (warm + 1, warm_ms + ms);
-                saved_ms += last_plain.get(source).map_or(0, |p| p.saturating_sub(ms));
+                saved_ms += last_plain.get(source).map_or(0, |p| p.cast_signed() - ms.cast_signed());
             }
             "plain" => {
                 (plain, plain_ms) = (plain + 1, plain_ms + ms);
                 last_plain.insert(source, ms);
                 *reasons.entry(explain(why)).or_default() += 1;
             }
+            "discarded" => saved_ms -= ms.cast_signed(),
             "build" => {
+                (learned, learned_ms) = (learned + 1, learned_ms + ms);
                 let culprit = why.strip_prefix("refused at ").or(why.strip_prefix("partial, up to "));
                 match culprit {
                     Some(line) => drop(blocked_by.insert(source, line)),
@@ -63,10 +66,12 @@ fn summarise(history: &str) -> String {
     }
     let average = |ms: u64, n: u64| ms as f64 / 1000.0 / n.max(1) as f64;
     let mut out = format!(
-        "Compiles\n  {warm:>6} warm, {:.2} s on average\n  {plain:>6} normal, {:.2} s on average\n  about {} saved\n",
+        "Compiles\n  {warm:>6} warm, {:.2} s on average\n  {plain:>6} normal, {:.2} s on average\n  {learned:>6} learned in the background, {:.2} s on average\n  about {} {}\n",
         average(warm_ms, warm),
         average(plain_ms, plain),
-        minutes(saved_ms / 1000),
+        average(learned_ms, learned),
+        minutes(saved_ms.unsigned_abs() / 1000),
+        if saved_ms <= -1000 { "lost" } else { "saved" },
     );
     out += &ranked("Why compiles were not warm", reasons);
     let mut lines: HashMap<&str, u64> = HashMap::new();
@@ -115,5 +120,10 @@ mod tests {
         assert!(text.contains("2 normal, 6.50 s"), "{text}");
         assert!(text.contains("about 3 s saved"), "{text}");
         assert!(text.contains("2 first compile"), "{text}");
+        let text = summarise(
+            "plain\t1000\tcold\ta.cc\nwarm\t2000\t\ta.cc\ndiscarded\t1500\tw\ta.cc\nbuild\t3000\tdone\ta.cc\n",
+        );
+        assert!(text.contains("about 2 s lost"), "{text}");
+        assert!(text.contains("1 learned in the background, 3.00 s"), "{text}");
     }
 }

@@ -135,6 +135,7 @@ deletes the cache.
 | `WARMCC_LOG` | Append one line per decision, with the reason, to this file |
 | `WARMCC_DISABLE` | Run every command unmodified |
 | `WARMCC_JOBS` | Background builds allowed at once, default 2 |
+| `WARMCC_WAIT` | Seconds without a compile before background builds start, default 2. After 5 minutes they start anyway |
 | `WARMCC_FAST` | Experimental, see below |
 
 ## Fast mode

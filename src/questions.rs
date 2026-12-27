@@ -43,6 +43,11 @@ pub fn directive(line: &str) -> &str {
     ["#", "%:"].iter().find_map(|mark| line.strip_prefix(mark)).unwrap_or_default().trim_start()
 }
 
+/// Whether a line of the `text`, which has no comments, includes a file.
+pub fn includes(text: &str) -> bool {
+    text.lines().map(directive).any(|d| ["include", "import", "__include"].iter().any(|word| d.starts_with(word)))
+}
+
 /// The macros that ask whether a file exists, directly or through each other.
 pub fn macros_that_ask<'a>(macros: &[Macro<'a>]) -> BTreeSet<&'a str> {
     let mut asking: BTreeSet<&str> = QUESTIONS.into();
@@ -163,6 +168,18 @@ pub fn header_name(text: &str) -> Option<(&str, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_directive_includes_a_file() {
+        for yes in
+            ["#include <a>", "int x;\n # include_next \"a\"", "%:include NAME", "#import <a>", "#__include_macros <a>"]
+        {
+            assert!(super::includes(yes), "{yes}");
+        }
+        for no in ["f(\"#include\");", "int includePaths;", "#define include 1", "#if __has_include(<a>)\n#endif"] {
+            assert!(!super::includes(no), "{no}");
+        }
+    }
 
     #[test]
     fn knows_macros_that_define_functions_of_a_class() {

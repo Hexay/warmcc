@@ -77,6 +77,25 @@ fn headers_after_the_first_ones_do_not_use_fields() {
     assert_eq!(assert_same(&p).1, UNUSED);
 }
 
+/// warmcc starts with the files that the last compile read.
+#[test]
+fn other_headers_after_the_first_ones_are_noticed() {
+    let first = "class A { public: A(); int get(); private: int size; };\n";
+    let p = project("others", &["-std=c++17", "-Wall"], first);
+    p.write("sub dir/uses.h", "int A::get() { return size; }\n");
+    p.write("sub dir/drops.h", "int A::get() { return 1; }\n");
+    p.warm_up();
+    for round in 0..2 {
+        p.body(&format!("int n{round};\n#include \"uses.h\"\nA::A() : size(1) {{}}"));
+        assert_warm(&p, "");
+        assert_warm(&p, "");
+        p.body(&format!("int n{round};\n#include \"drops.h\"\nA::A() : size(1) {{}}"));
+        assert_eq!(assert_same(&p).1, UNUSED);
+    }
+    p.write("sub dir/drops.h", "int A::get() { return size; }\n");
+    assert_warm(&p, "");
+}
+
 #[test]
 fn only_friends_that_a_template_can_define_are_refused() {
     let stateful = "template <int N> struct Flag { friend constexpr auto get(Flag); };\n\

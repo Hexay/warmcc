@@ -10,7 +10,7 @@ use crate::{child, deps, emitted, messages, names, preamble, preset, whole};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::SystemTime;
 
@@ -60,14 +60,6 @@ pub fn warm_flags(dir: &Path, len: usize) -> io::Result<Vec<OsString>> {
     let [pch, overlay] = ["p.pch", "overlay.yaml"].map(|f| dir.join(f).into());
     let flags = ["-include-pch".into(), pch, "-Xclang".into(), skip, "-ivfsoverlay".into(), overlay];
     Ok(flags.into_iter().chain(Paths::load(dir)?.flags()).collect())
-}
-
-pub fn find_compiler(name: &Path) -> Option<PathBuf> {
-    if name.components().count() > 1 {
-        return name.canonicalize().ok();
-    }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .find_map(|d| d.join(name).canonicalize().ok().filter(|p| p.is_file()))
 }
 
 pub fn hash(parts: &[&[u8]]) -> String {
@@ -185,9 +177,11 @@ impl Job {
             self.ask_about_fields(cache, dir, entry.preamble_len, &at_risk, &self.text_after(entry, others))
                 .map_err(|_| "cache cleared")
         };
-        // Without further headers, clang can be asked while the other one compiles.
-        let includes_more = body.contains("include") && self.text_after(entry, &[]).contains("include");
-        let mut fields = if includes_more { None } else { ask_fields(&[])? };
+        // Clang can be asked while the other one compiles, if this reads the same further files as the last time.
+        let includes_more = crate::questions::includes(&self.text_after(entry, &[]));
+        let guess = if includes_more { fs::read_to_string(dir.join("further")).ok() } else { Some(String::new()) };
+        let ask_with = |files: &str| ask_fields(&files.lines().map(str::to_owned).collect::<Vec<_>>());
+        let mut fields = guess.as_deref().map(ask_with).transpose()?.flatten();
         let befriended = fs::read_to_string(dir.join("friends")).map_err(|_| "cache cleared")?;
         check_text(&self.text_after(entry, &[]), &befriended)?;
         let columns = messages::columns(&self.compile.shared);
@@ -232,8 +226,10 @@ impl Job {
                 return Err(MARKED_NAME);
             }
         }
-        if includes_more {
-            fields = ask_fields(&others)?;
+        let further = self.further(&others).map(|f| format!("{f}\n")).collect::<String>();
+        if guess.as_ref() != Some(&further) {
+            fields = ask_with(&further)?;
+            let _ = fs::write(dir.join("further"), further);
         }
         if fields.is_some_and(|asked| !asked.all_used().unwrap_or(false)) {
             return Err(UNUSED_FIELD);
@@ -288,11 +284,16 @@ impl Job {
         shown.map_err(|_| "output closed")
     }
 
+    /// The `others` without the source itself and the files of warmcc.
+    fn further<'a>(&self, others: &'a [String]) -> impl Iterator<Item = &'a String> {
+        let source = deps::name_of(&self.compile.source);
+        let is_own = |p: &str| p.ends_with(".pch") || p.ends_with(deps::PREAMBLE_NAME);
+        others.iter().filter(move |p| Some(p.as_str()) != source && !is_own(p))
+    }
+
     /// The rest of the source and the `others` that clang read for it, without comments.
     pub fn text_after(&self, entry: &Entry, others: &[String]) -> String {
-        let source = deps::name_of(&self.compile.source);
-        let more = others.iter().filter(|p| Some(p.as_str()) != source && !p.ends_with(".pch"));
-        let more = more.filter_map(|p| fs::read(p).ok()).flat_map(|text| [b"\n".to_vec(), text]);
+        let more = self.further(others).filter_map(|p| fs::read(p).ok()).flat_map(|text| [b"\n".to_vec(), text]);
         let text: Vec<_> = std::iter::once(self.source[entry.preamble_len..].to_vec()).chain(more).collect();
         without_comments(&normalised(&text.concat()))
     }

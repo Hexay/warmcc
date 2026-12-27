@@ -103,3 +103,32 @@ fn files_edited_together_are_all_warm_the_next_time() {
     assert_eq!(count("warm\t"), 6, "{}", log());
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Otherwise they slow down the build that someone waits for.
+#[test]
+fn background_builds_wait_until_no_compile_runs() {
+    let dir = std::env::temp_dir().join(format!("warmcc-e2e-{}-quiet", std::process::id()));
+    fs::create_dir_all(dir.join("cache/slots")).unwrap();
+    fs::write(dir.join("h.h"), "inline int f() { return 1; }\n").unwrap();
+    let compile = |edit: &str| {
+        fs::write(dir.join("a.cc"), format!("#include \"h.h\"\nint k() {{ return f(); }}\n{edit}\n")).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_warmcc"));
+        c.args(["clang++", "-c", "a.cc"]).current_dir(&dir).env("WARMCC_WAIT", "0.3");
+        c.env("WARMCC_DIR", dir.join("cache")).env("WARMCC_LOG", dir.join("log"));
+        assert!(c.status().unwrap().success());
+    };
+    let built = || fs::read_to_string(dir.join("log")).unwrap().contains("build\t");
+    compile("int first;");
+    let other = fs::File::open(dir.join("cache/slots/compiling")).unwrap();
+    other.lock_shared().unwrap();
+    compile("int second;");
+    sleep(Duration::from_millis(1500));
+    assert!(!built());
+    drop(other);
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while !built() {
+        assert!(Instant::now() < deadline);
+        sleep(Duration::from_millis(50));
+    }
+    let _ = fs::remove_dir_all(dir);
+}
